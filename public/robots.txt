@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://forgeestimateultrapro.netlify.app/sitemap.xml
