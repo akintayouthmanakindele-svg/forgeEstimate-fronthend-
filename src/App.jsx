@@ -367,7 +367,10 @@ function GlobalMobileStyles(){
   return(
     <style>{`
       *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
-      html,body{height:100%;overflow:hidden;overscroll-behavior:none;}
+      html,body{height:100%;overscroll-behavior:none;}
+      /* UploadScreen needs to scroll — only ResultScreen locks body scroll */
+      body.forge-locked{overflow:hidden;}
+      body.forge-upload{overflow:auto;}
       /* Hide scrollbars on tab rows but keep scroll */
       ::-webkit-scrollbar{width:3px;height:3px;}
       ::-webkit-scrollbar-track{background:transparent;}
@@ -1840,19 +1843,18 @@ function AuthScreen({onAuth}){
 
 
 // ── SEARCHABLE REGION SELECTOR — 46 countries ───────────────────────────────
-function RegionSelector({region, onSelect}){
+function RegionSelector({region, onSelect, onClose, autoOpen=false}){
   const [search, setSearch] = useState("");
-  const [open,   setOpen]   = useState(false);
+  const [open,   setOpen]   = useState(autoOpen||!!onClose);
   const sel = REGIONS[region];
 
   const filtered = Object.entries(REGIONS).filter(([k,v])=>
     !search || v.label.toLowerCase().includes(search.toLowerCase()) || k.toLowerCase().includes(search.toLowerCase())
   );
 
-  // Group by continent prefix in label
   const groups = {};
   filtered.forEach(([k,v])=>{
-    const continent = v.label.includes("🇿") || v.label.includes("🇳🇬") || v.label.includes("🇬🇭") || v.label.includes("🇰🇪") || v.label.includes("🇪🇬") || v.label.includes("🇲🇦") || ["NG","GH","KE","ZA","EG","ET","TZ","UG","CM","CI","SN","MA","TN","DZ","LY","SD","AO","MZ","ZM","ZW","RW","GA","BJ","TG","MU"].includes(k) ? "🌍 Africa"
+    const continent = ["NG","GH","KE","ZA","EG","ET","TZ","UG","CM","CI","SN","MA","TN","DZ","LY","SD","AO","MZ","ZM","ZW","RW","GA","BJ","TG","MU"].includes(k) ? "🌍 Africa"
       : ["SA","AE","QA","KW","BH","OM","JO","LB","IQ","IR","IL","TR","PK","AF","YE","SY"].includes(k) ? "🌙 Middle East"
       : ["IN","CN","JP","KR","SG","AU","NZ","ID","MY","TH","PH","VN","BD","LK","MM","KH","NP","KZ","UZ","AZ","GE","MN"].includes(k) ? "🌏 Asia Pacific"
       : ["US","CA","MX","BR","AR","CO","CL","PE","VE","EC","BO","PY","UY","CR","PA","DO","GT","JM","TT"].includes(k) ? "🌎 Americas"
@@ -1862,54 +1864,59 @@ function RegionSelector({region, onSelect}){
   });
 
   return(
-    <div style={{position:"relative",marginBottom:8}}>
-      {/* Selected country display / trigger */}
-      <button onClick={()=>setOpen(!open)} style={{width:"100%",padding:"10px 14px",borderRadius:10,border:`1px solid ${open?"rgba(16,185,129,0.5)":"rgba(255,255,255,0.1)"}`,background:"rgba(0,0,0,0.3)",color:"#fff",display:"flex",alignItems:"center",justifyContent:"space-between",cursor:"pointer",fontSize:12,fontWeight:600}}>
+    <div style={{marginBottom:onClose?0:8}}>
+      {/* Trigger button — only shown when used as an inline component */}
+      {!onClose&&<button onClick={()=>setOpen(true)} style={{width:"100%",padding:"11px 14px",borderRadius:10,border:"1px solid rgba(16,185,129,0.3)",background:"rgba(0,0,0,0.3)",color:"#fff",display:"flex",alignItems:"center",justifyContent:"space-between",cursor:"pointer",fontSize:12,fontWeight:600,touchAction:"manipulation"}}>
         <span>{sel?.label || "🌐 Select Country"}</span>
         <span style={{display:"flex",alignItems:"center",gap:6}}>
           {sel&&<span style={{fontSize:9,color:"rgba(255,255,255,0.3)"}}>{sel.buildingCode}</span>}
-          <ChevronRight size={12} style={{color:"rgba(255,255,255,0.3)",transform:open?"rotate(90deg)":"none",transition:"0.2s"}}/>
+          <Globe size={12} style={{color:"rgba(16,185,129,0.5)"}}/>
         </span>
-      </button>
+      </button>}
 
-      {/* Dropdown */}
+      {/* FULL-SCREEN MODAL — never gets clipped by overflow:hidden */}
       {open&&(
-        <div style={{position:"absolute",top:"calc(100% + 6px)",left:0,right:0,zIndex:200,background:"rgba(10,20,15,0.98)",border:"1px solid rgba(16,185,129,0.25)",borderRadius:12,overflow:"hidden",boxShadow:"0 20px 60px rgba(0,0,0,0.8)"}}>
-          {/* Search */}
-          <div style={{padding:"10px 12px",borderBottom:"1px solid rgba(255,255,255,0.06)"}}>
-            <input
-              autoFocus
-              value={search}
-              onChange={e=>setSearch(e.target.value)}
-              placeholder={`Search ${Object.keys(REGIONS).length} countries...`}
-              style={{width:"100%",background:"rgba(255,255,255,0.05)",border:"1px solid rgba(16,185,129,0.2)",borderRadius:8,padding:"7px 10px",color:"#fff",fontSize:11,outline:"none",boxSizing:"border-box"}}
-            />
+        <div style={{position:"fixed",inset:0,zIndex:9999,background:"rgba(0,0,0,0.85)",display:"flex",flexDirection:"column"}} onClick={e=>{if(e.target===e.currentTarget){setOpen(false);onClose?.();}}}>
+          <div style={{background:"#0a1a10",flex:1,display:"flex",flexDirection:"column",maxHeight:"100vh",marginTop:"env(safe-area-inset-top,0px)"}}>
+            {/* Header */}
+            <div style={{padding:"14px 16px",display:"flex",alignItems:"center",justifyContent:"space-between",borderBottom:"1px solid rgba(16,185,129,0.15)",flexShrink:0}}>
+              <p style={{color:"#10b981",fontWeight:900,fontSize:13,margin:0,letterSpacing:"0.05em"}}>SELECT REGION</p>
+              <button onClick={()=>{setOpen(false);onClose?.();}} style={{background:"rgba(255,255,255,0.08)",border:"none",borderRadius:8,padding:"6px 12px",color:"#fff",fontSize:11,fontWeight:700,cursor:"pointer",touchAction:"manipulation"}}>Done</button>
+            </div>
+            {/* Search */}
+            <div style={{padding:"10px 16px",borderBottom:"1px solid rgba(255,255,255,0.06)",flexShrink:0}}>
+              <input
+                autoFocus
+                value={search}
+                onChange={e=>setSearch(e.target.value)}
+                placeholder={`Search ${Object.keys(REGIONS).length} countries...`}
+                style={{width:"100%",background:"rgba(255,255,255,0.07)",border:"1px solid rgba(16,185,129,0.25)",borderRadius:9,padding:"9px 12px",color:"#fff",fontSize:13,outline:"none",boxSizing:"border-box"}}
+              />
+            </div>
+            {/* Country list — takes remaining height, scrolls */}
+            <div style={{flex:1,overflowY:"auto",WebkitOverflowScrolling:"touch"}}>
+              {Object.entries(groups).map(([continent, countries])=>(
+                <div key={continent}>
+                  <p style={{color:"rgba(16,185,129,0.5)",fontSize:9,fontWeight:900,textTransform:"uppercase",letterSpacing:"0.12em",padding:"10px 16px 5px",margin:0,background:"rgba(16,185,129,0.04)",borderBottom:"1px solid rgba(16,185,129,0.08)",position:"sticky",top:0}}>{continent} ({countries.length})</p>
+                  {countries.map(([k,v])=>(
+                    <button key={k} onClick={()=>{onSelect(k);setOpen(false);setSearch("");onClose?.();}}
+                      style={{width:"100%",padding:"13px 16px",display:"flex",alignItems:"center",justifyContent:"space-between",background:region===k?"rgba(16,185,129,0.12)":"transparent",border:"none",borderBottom:"1px solid rgba(255,255,255,0.04)",cursor:"pointer",textAlign:"left",touchAction:"manipulation"}}>
+                      <span style={{color:region===k?"#10b981":"rgba(255,255,255,0.8)",fontSize:13,fontWeight:region===k?700:400}}>{v.label}</span>
+                      <span style={{display:"flex",alignItems:"center",gap:6}}>
+                        {region===k&&<CheckCircle2 size={14} style={{color:"#10b981"}}/>}
+                        <span style={{fontSize:9,color:"rgba(255,255,255,0.25)"}}>{v.buildingCode}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ))}
+              {filtered.length===0&&<p style={{color:"rgba(255,255,255,0.2)",fontSize:12,textAlign:"center",padding:24}}>No countries found</p>}
+            </div>
           </div>
-          {/* Country list */}
-          <div style={{maxHeight:280,overflowY:"auto"}}>
-            {Object.entries(groups).map(([continent, countries])=>(
-              <div key={continent}>
-                <p style={{color:"rgba(16,185,129,0.5)",fontSize:9,fontWeight:900,textTransform:"uppercase",letterSpacing:"0.12em",padding:"8px 12px 4px",margin:0,background:"rgba(16,185,129,0.04)",borderBottom:"1px solid rgba(16,185,129,0.08)"}}>{continent} ({countries.length})</p>
-                {countries.map(([k,v])=>(
-                  <button key={k} onClick={()=>{onSelect(k);setOpen(false);setSearch("");}}
-                    style={{width:"100%",padding:"8px 12px",display:"flex",alignItems:"center",justifyContent:"space-between",background:region===k?"rgba(16,185,129,0.1)":"transparent",border:"none",borderBottom:"1px solid rgba(255,255,255,0.03)",cursor:"pointer",textAlign:"left"}}>
-                    <span style={{color:region===k?"#10b981":"rgba(255,255,255,0.7)",fontSize:11,fontWeight:region===k?700:400}}>{v.label}</span>
-                    <span style={{display:"flex",alignItems:"center",gap:6}}>
-                      <span style={{fontSize:8,color:"rgba(255,255,255,0.2)"}}>{v.mat_symbol}{" "}{v.buildingCode}</span>
-                      <span style={{fontSize:8,color:"rgba(255,255,255,0.25)"}}>{v.tax}% {v.taxLabel}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ))}
-            {filtered.length===0&&<p style={{color:"rgba(255,255,255,0.2)",fontSize:11,textAlign:"center",padding:16}}>No countries found</p>}
-          </div>
-          <p style={{color:"rgba(255,255,255,0.12)",fontSize:8,textAlign:"center",padding:"6px 0",borderTop:"1px solid rgba(255,255,255,0.05)",margin:0}}>Subscriptions in USD · Material pricing in local currency</p>
         </div>
       )}
 
-      {/* Compliance badges for selected country */}
-      <ComplianceBadges regionCode={region}/>
+      {!onClose&&<ComplianceBadges regionCode={region}/>}
     </div>
   );
 }
@@ -2059,14 +2066,188 @@ function DeviceLinkPanel({userSession}){
 }
 
 // ═══════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════════
+// MARKET PRICES SCREEN
+// ═══════════════════════════════════════════════════════════════
+const BACKEND_URL2 = typeof window !== "undefined"
+  ? (window.__FORGE_BACKEND__ || "https://forgeestimate-backend.onrender.com")
+  : "https://forgeestimate-backend.onrender.com";
+
+function MarketPricesScreen({region, userSession, onBack}){
+  const [data,   setData]   = useState(null);
+  const [loading,setLoading]= useState(true);
+  const [err,    setErr]    = useState("");
+  const [selRegion,setSelRegion] = useState(region||"NG");
+  const [regionOpen,setRegionOpen] = useState(false);
+  const [lastFetch,setLastFetch] = useState(null);
+
+  const TREND_COLOR = t => t==="rising"?"#f87171":t==="falling"?"#34d399":"#94a3b8";
+  const TREND_ARROW = t => t==="rising"?"↑":t==="falling"?"↓":"→";
+
+  const fetchPrices = useCallback(async(cc)=>{
+    setLoading(true); setErr("");
+    try{
+      const countryName = REGIONS[cc]?.label?.replace(/^.{1,4}\s/,"") || cc;
+      const r = await fetch(`${BACKEND_URL2}/api/market-prices`,{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({countryCode:cc, countryName, tradeMode:"GENERAL"}),
+      });
+      if(!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      setData(d);
+      setLastFetch(new Date());
+    }catch(e){
+      setErr("Could not load prices: "+e.message);
+    }finally{
+      setLoading(false);
+    }
+  },[]);
+
+  useEffect(()=>{ fetchPrices(selRegion); },[selRegion]);
+
+  const currency = data?.currency || "USD";
+  const fx = data?.fx_to_usd || 1;
+  const materials = data?.materials || {};
+  const meta = data?.material_meta || {};
+
+  const fmt2 = (usd) => {
+    if(!usd) return "—";
+    const local = Math.round(usd * fx);
+    if(local >= 1000000) return (local/1000000).toFixed(1)+"M "+currency;
+    if(local >= 10000)   return Math.round(local/1000)+"K "+currency;
+    return local.toLocaleString()+" "+currency;
+  };
+
+  useEffect(()=>{
+    document.body.classList.add("forge-upload");
+    document.body.classList.remove("forge-locked");
+    return()=>document.body.classList.remove("forge-upload");
+  },[]);
+
+  return(
+    <div style={{...BG,fontFamily:"Space Grotesk, sans-serif",padding:16,paddingBottom:"max(80px,env(safe-area-inset-bottom))",minHeight:"100svh"}}>
+      <link href={FONT} rel="stylesheet"/>
+      <GlobalMobileStyles/>
+      <GlobalBackground/>
+      <div style={{position:"relative",zIndex:1,maxWidth:460,margin:"0 auto"}}>
+
+        {/* Header */}
+        <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:16,paddingTop:8}}>
+          <button onClick={onBack} style={{background:"rgba(255,255,255,0.06)",border:"1px solid rgba(255,255,255,0.08)",borderRadius:10,padding:"8px 10px",cursor:"pointer",color:"rgba(255,255,255,0.6)",display:"flex",alignItems:"center",touchAction:"manipulation"}}>
+            <ChevronLeft size={16}/>
+          </button>
+          <div style={{flex:1}}>
+            <h2 style={{fontFamily:"Bebas Neue",fontSize:"1.4rem",color:"#fff",margin:0,letterSpacing:"0.06em"}}>LIVE <span style={{color:"#fbbf24"}}>MATERIAL PRICES</span></h2>
+            <p style={{color:"rgba(255,255,255,0.3)",fontSize:9,margin:0,letterSpacing:"0.1em"}}>REFRESHED EVERY 6 HOURS · MULTI-SOURCE</p>
+          </div>
+          <button onClick={()=>fetchPrices(selRegion)} style={{background:"rgba(16,185,129,0.1)",border:"1px solid rgba(16,185,129,0.25)",borderRadius:10,padding:"8px 10px",cursor:"pointer",color:"#10b981",display:"flex",alignItems:"center",touchAction:"manipulation"}} title="Refresh">
+            <RefreshCw size={14} style={loading?{animation:"spin 1s linear infinite"}:{}}/>
+          </button>
+        </div>
+
+        {/* Country selector */}
+        <div style={{marginBottom:14,borderRadius:12,background:"rgba(0,0,0,0.3)",border:"1px solid rgba(255,255,255,0.08)",padding:"10px 14px",display:"flex",alignItems:"center",justifyContent:"space-between",cursor:"pointer"}} onClick={()=>setRegionOpen(true)}>
+          <div>
+            <p style={{color:"rgba(255,255,255,0.4)",fontSize:9,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.15em",margin:"0 0 2px"}}>Showing prices for</p>
+            <p style={{color:"#fff",fontWeight:700,fontSize:14,margin:0}}>{REGIONS[selRegion]?.label || selRegion}</p>
+          </div>
+          <div style={{display:"flex",alignItems:"center",gap:6}}>
+            <span style={{padding:"4px 10px",borderRadius:99,background:"rgba(16,185,129,0.1)",border:"1px solid rgba(16,185,129,0.25)",color:"#10b981",fontSize:10,fontWeight:700}}>{currency}</span>
+            <ChevronRight size={14} style={{color:"rgba(255,255,255,0.3)"}}/>
+          </div>
+        </div>
+        {regionOpen&&<RegionSelector region={selRegion} onSelect={r=>{setSelRegion(r);}} onClose={()=>setRegionOpen(false)}/>}
+
+        {/* Source badge */}
+        {data&&(
+          <div style={{marginBottom:12,display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+            <span style={{padding:"3px 10px",borderRadius:99,background:data._isBaseline?"rgba(255,255,255,0.05)":"rgba(16,185,129,0.1)",border:`1px solid ${data._isBaseline?"rgba(255,255,255,0.1)":"rgba(16,185,129,0.25)"}`,color:data._isBaseline?"rgba(255,255,255,0.4)":"#10b981",fontSize:9,fontWeight:700}}>
+              {data._isBaseline?"📊 Baseline Data":"🤖 AI-sourced Live Data"}
+            </span>
+            <span style={{padding:"3px 10px",borderRadius:99,background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.08)",color:"rgba(255,255,255,0.3)",fontSize:9}}>
+              Updated: {data.updated}
+            </span>
+            {lastFetch&&<span style={{padding:"3px 10px",borderRadius:99,background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.08)",color:"rgba(255,255,255,0.3)",fontSize:9}}>
+              Fetched: {lastFetch.toLocaleTimeString()}
+            </span>}
+          </div>
+        )}
+
+        {/* Market notes */}
+        {data?.market_notes&&(
+          <div style={{marginBottom:14,padding:"10px 14px",borderRadius:12,background:"rgba(251,191,36,0.06)",border:"1px solid rgba(251,191,36,0.2)"}}>
+            <p style={{color:"#fbbf24",fontSize:11,fontWeight:600,margin:0,lineHeight:1.5}}>💡 {data.market_notes}</p>
+          </div>
+        )}
+
+        {/* Error */}
+        {err&&<div style={{marginBottom:12,padding:"12px 14px",borderRadius:12,background:"rgba(239,68,68,0.08)",border:"1px solid rgba(239,68,68,0.3)"}}><p style={{color:"#f87171",fontSize:12,fontWeight:600,margin:0}}>{err}</p></div>}
+
+        {/* Loading */}
+        {loading&&(
+          <div style={{textAlign:"center",padding:"40px 0"}}>
+            <RefreshCw size={28} style={{color:"#10b981",animation:"spin 1s linear infinite",display:"block",margin:"0 auto 12px"}}/>
+            <p style={{color:"rgba(255,255,255,0.4)",fontSize:12}}>Fetching live prices for {REGIONS[selRegion]?.label||selRegion}…</p>
+          </div>
+        )}
+
+        {/* Prices grid */}
+        {!loading&&data&&Object.keys(materials).length>0&&(
+          <div style={{display:"flex",flexDirection:"column",gap:8}}>
+            {Object.entries(materials).map(([key,mat])=>{
+              const m = meta[key]||{};
+              const trend = mat.trend||"stable";
+              return(
+                <div key={key} style={{borderRadius:14,background:"rgba(13,31,22,0.9)",border:"1px solid rgba(16,185,129,0.1)",padding:"14px 16px",display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}>
+                  <div style={{display:"flex",alignItems:"center",gap:10,flex:1,minWidth:0}}>
+                    <span style={{fontSize:22,flexShrink:0}}>{m.emoji||"🏗"}</span>
+                    <div style={{minWidth:0}}>
+                      <p style={{color:"rgba(255,255,255,0.85)",fontWeight:700,fontSize:12,margin:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{m.label||key}</p>
+                      <p style={{color:"rgba(255,255,255,0.3)",fontSize:9,margin:0}}>{m.unit||""}</p>
+                    </div>
+                  </div>
+                  <div style={{textAlign:"right",flexShrink:0}}>
+                    <p style={{color:"#fbbf24",fontWeight:900,fontSize:13,margin:0,fontFamily:"JetBrains Mono, monospace"}}>
+                      {fmt2(mat.usd_low)}–{fmt2(mat.usd_high)}
+                    </p>
+                    <p style={{color:"rgba(255,255,255,0.25)",fontSize:9,margin:"2px 0 0",display:"flex",alignItems:"center",justifyContent:"flex-end",gap:4}}>
+                      <span style={{color:TREND_COLOR(trend),fontWeight:700}}>{TREND_ARROW(trend)} {trend}</span>
+                      {mat.usd_low&&<span>≈ ${mat.usd_low}–${mat.usd_high} USD</span>}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Disclaimer */}
+        <div style={{marginTop:16,padding:"12px 14px",borderRadius:12,background:"rgba(255,255,255,0.03)",border:"1px solid rgba(255,255,255,0.06)"}}>
+          <p style={{color:"rgba(255,255,255,0.25)",fontSize:9,margin:0,lineHeight:1.6}}>
+            ⚠️ Prices are indicative ranges sourced from AI market models and baseline construction databases. Verify with local suppliers before quoting. ForgeEstimate is not liable for pricing decisions made from this data.
+          </p>
+        </div>
+
+        {/* Back button */}
+        <button onClick={onBack} style={{marginTop:16,width:"100%",padding:"13px 0",borderRadius:12,border:"1px solid rgba(16,185,129,0.2)",background:"transparent",color:"rgba(255,255,255,0.4)",fontSize:12,fontWeight:700,cursor:"pointer",touchAction:"manipulation"}}>
+          ← Back to Upload
+        </button>
+
+      </div>
+    </div>
+  );
+}
+
 // UPLOAD SCREEN
 // ═══════════════════════════════════════════════════════════════
-function UploadScreen({onFile,region,setRegion,customPrices,setCustomPrices,tradeMode,setTradeMode,wasteFactor,setWasteFactor,taxRate,setTaxRate,userSession,onLogout,paystackKey}){
+function UploadScreen({onFile,region,setRegion,customPrices,setCustomPrices,tradeMode,setTradeMode,wasteFactor,setWasteFactor,taxRate,setTaxRate,userSession,onLogout,paystackKey,onOpenMarket}){
   const paystackReady=usePaystack();
   const fileRef=useRef();const [drag,setDrag]=useState(false);const [err,setErr]=useState("");
   const [pct,setPct]=useState(0);const [loaded,setLoaded]=useState(0);const [totalSz,setTotalSz]=useState(0);
   const [preview,setPreview]=useState(null);const [pendingFile,setPendingFile]=useState(null);
-  const [section,setSection]=useState("trade");
+  const [section,setSection]=useState(null);
+  const [regionOpen,setRegionOpen]=useState(false);
   const [bannerDismissed,setBannerDismissed]=useState(false);
   const [bannerOpen,setBannerOpen]=useState(false);
   const [licenseInfo,setLicenseInfo]=useState({isValid:false,daysRemaining:0});
@@ -2085,8 +2266,14 @@ function UploadScreen({onFile,region,setRegion,customPrices,setCustomPrices,trad
   const handleFile=async file=>{setErr("");const _plan=(userSession?.plan||"starter").toLowerCase();
 const v=validateFile(file,_plan);if(!v.valid){setErr(v.error);return;}setPendingFile(file);setPct(0);setLoaded(0);setTotalSz(file.size);if(file.type.startsWith("image/"))setPreview(URL.createObjectURL(file));else setPreview(null);const fr=new FileReader();fr.onprogress=e=>{if(e.lengthComputable){setPct(Math.round((e.loaded/e.total)*100));setLoaded(e.loaded);}};fr.onload=()=>setPct(100);fr.onerror=()=>setErr("File read error.");fr.readAsArrayBuffer(file);};
   const drop=useCallback(e=>{e.preventDefault();setDrag(false);const f=e.dataTransfer.files[0];if(f)handleFile(f);},[]);
+  // Apply scroll-enabling class to body for upload screen
+  useEffect(()=>{
+    document.body.classList.add("forge-upload");
+    document.body.classList.remove("forge-locked");
+    return()=>{document.body.classList.remove("forge-upload");};
+  },[]);
   return(
-    <div style={{...BG,fontFamily:"Space Grotesk, sans-serif",padding:16,paddingBottom:"max(80px,env(safe-area-inset-bottom))",minHeight:"100svh",overflowY:"auto",WebkitOverflowScrolling:"touch"}}>
+    <div style={{...BG,fontFamily:"Space Grotesk, sans-serif",padding:16,paddingBottom:"max(80px,env(safe-area-inset-bottom))",minHeight:"100svh"}}>
       <link href={FONT} rel="stylesheet"/>
       <GlobalMobileStyles/>
       <GlobalBackground/>
@@ -2104,8 +2291,28 @@ const v=validateFile(file,_plan);if(!v.valid){setErr(v.error);return;}setPending
             <button onClick={onLogout} style={{background:"none",border:"none",cursor:"pointer",color:"rgba(255,255,255,0.2)",padding:4}}><LogOut size={13}/></button>
           </div>
         </div>
+        {/* ── TRIAL BANNER ─────────────────────────────────────── */}
+        {(userSession?.status==='trial'||userSession?.plan==='trial')&&(()=>{
+          const daysLeft=userSession?.trialDaysLeft??3;
+          const scansLeft=Math.max(0,(userSession?.scansLimit||3)-(userSession?.scansUsed||0));
+          const expired=userSession?.status==='trial_expired'||daysLeft<=0;
+          return(
+            <div style={{marginBottom:12,borderRadius:14,border:`1px solid ${expired?"rgba(239,68,68,0.5)":"rgba(251,191,36,0.4)"}`,background:expired?"rgba(239,68,68,0.08)":"rgba(251,191,36,0.07)",padding:"12px 14px"}}>
+              <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10}}>
+                <div>
+                  {expired
+                    ?<p style={{color:"#f87171",fontWeight:900,fontSize:12,margin:0}}>⚠️ Trial Expired — Subscribe to continue</p>
+                    :<p style={{color:"#fbbf24",fontWeight:900,fontSize:12,margin:0}}>🎁 Free Trial: {daysLeft} day{daysLeft!==1?"s":""} left · {scansLeft} scan{scansLeft!==1?"s":""} remaining</p>
+                  }
+                  <p style={{color:"rgba(255,255,255,0.4)",fontSize:9,margin:"2px 0 0"}}>Basic $150 · Starter $400 · Pro $700 · Enterprise $2500/mo</p>
+                </div>
+                <button onClick={()=>setBannerOpen(true)} style={{padding:"7px 14px",borderRadius:9,border:"none",cursor:"pointer",fontWeight:900,fontSize:10,background:expired?"linear-gradient(135deg,#ef4444,#dc2626)":"linear-gradient(135deg,#fbbf24,#f59e0b)",color:"#000",whiteSpace:"nowrap",flexShrink:0}}>Subscribe</button>
+              </div>
+            </div>
+          );
+        })()}
         {/* ── PAYMENT BANNER (dismissible) ─────────────────────── */}
-        {!isProUser&&!bannerDismissed&&(
+        {!isProUser&&!bannerDismissed&&userSession?.status!=='trial'&&(
           <div style={{marginBottom:12,borderRadius:14,overflow:"hidden",border:"1px solid rgba(16,185,129,0.3)",background:"linear-gradient(135deg,rgba(16,185,129,0.1),rgba(16,185,129,0.04))"}}>
             <div style={{padding:"12px 14px",display:"flex",alignItems:"center",justifyContent:"space-between",gap:10}}>
               <div style={{display:"flex",alignItems:"center",gap:10,flex:1,minWidth:0}}>
@@ -2155,19 +2362,39 @@ const v=validateFile(file,_plan);if(!v.valid){setErr(v.error);return;}setPending
           </div>
         )}
 
-        {/* Section tabs */}
-        <div style={{display:"flex",gap:4,padding:3,borderRadius:12,border:`1px solid ${GN}0.1)`,background:`${GN}0.03)`,marginBottom:12}}>
-          {[["trade","Trade Mode"],["settings","Settings"],["region","Region"]].map(([k,l])=>(
-            <button key={k} onClick={()=>setSection(k)} style={{flex:1,padding:"10px 0",fontSize:11,fontWeight:700,borderRadius:8,border:"none",cursor:"pointer",background:section===k?`${GN}0.15)`:"transparent",color:section===k?"#10b981":"rgba(255,255,255,0.25)",minHeight:40,touchAction:"manipulation"}}>{l}</button>
-          ))}
+        {/* ── COMPACT TOOLBAR — always visible, never pushes upload zone ── */}
+        <div style={{display:"flex",gap:6,marginBottom:12,alignItems:"center"}}>
+          {/* Trade toggle */}
+          <button onClick={()=>setSection(section==="trade"?null:"trade")} style={{flex:1,padding:"9px 8px",borderRadius:10,border:`1px solid ${section==="trade"?"rgba(16,185,129,0.4)":"rgba(255,255,255,0.08)"}`,background:section==="trade"?"rgba(16,185,129,0.12)":"rgba(0,0,0,0.25)",color:section==="trade"?"#10b981":"rgba(255,255,255,0.4)",fontSize:10,fontWeight:700,cursor:"pointer",touchAction:"manipulation",display:"flex",alignItems:"center",justifyContent:"center",gap:5}}>
+            <span style={{fontSize:14}}>{TRADES[tradeMode]?.emoji||"🏗"}</span>
+            <span style={{maxWidth:60,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{TRADES[tradeMode]?.label?.split(" ")[0]||"Trade"}</span>
+          </button>
+          {/* Settings toggle */}
+          <button onClick={()=>setSection(section==="settings"?null:"settings")} style={{padding:"9px 12px",borderRadius:10,border:`1px solid ${section==="settings"?"rgba(16,185,129,0.4)":"rgba(255,255,255,0.08)"}`,background:section==="settings"?"rgba(16,185,129,0.12)":"rgba(0,0,0,0.25)",color:section==="settings"?"#10b981":"rgba(255,255,255,0.4)",fontSize:10,fontWeight:700,cursor:"pointer",touchAction:"manipulation",display:"flex",alignItems:"center",gap:5}}>
+            <Settings size={12}/><span>Tax</span>
+          </button>
+          {/* Region — opens full-screen modal directly */}
+          <button onClick={()=>{setSection(null);setRegionOpen(true);}} style={{padding:"9px 12px",borderRadius:10,border:"1px solid rgba(16,185,129,0.3)",background:"rgba(16,185,129,0.08)",color:"#10b981",fontSize:10,fontWeight:700,cursor:"pointer",touchAction:"manipulation",display:"flex",alignItems:"center",gap:5}}>
+            <Globe size={12}/><span style={{maxWidth:60,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{REGIONS[region]?.label?.split(" ").slice(1).join(" ")||region}</span>
+          </button>
+          {/* Market Prices button */}
+          <button onClick={onOpenMarket} style={{padding:"9px 10px",borderRadius:10,border:"1px solid rgba(251,191,36,0.3)",background:"rgba(251,191,36,0.07)",color:"#fbbf24",fontSize:10,fontWeight:700,cursor:"pointer",touchAction:"manipulation",display:"flex",alignItems:"center",gap:4,flexShrink:0}} title="Live Market Prices">
+            <TrendingUp size={12}/><span>Prices</span>
+          </button>
         </div>
-        {section==="trade"&&<TradeModeSelector selected={tradeMode} onSelect={setTradeMode}/>}
-        {section==="settings"&&<WasteTaxPanel wasteFactor={wasteFactor} setWasteFactor={setWasteFactor} taxRate={taxRate} setTaxRate={setTaxRate} region={region}/>}
-        {section==="region"&&<Card style={{padding:14}}>
-          <p style={{color:`${GN}0.5)`,fontSize:9,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.2em",margin:"0 0 10px"}}>Project Region and Currency</p>
-          {/* Searchable country selector — 46 countries */}
-          <RegionSelector region={region} onSelect={setRegion}/>
-        </Card>}
+        {/* Collapsible panels — only one open at a time, never both + never region */}
+        {section==="trade"&&(
+          <div style={{marginBottom:10}}>
+            <TradeModeSelector selected={tradeMode} onSelect={t=>{setTradeMode(t);setSection(null);}}/>
+          </div>
+        )}
+        {section==="settings"&&(
+          <div style={{marginBottom:10}}>
+            <WasteTaxPanel wasteFactor={wasteFactor} setWasteFactor={setWasteFactor} taxRate={taxRate} setTaxRate={setTaxRate} region={region}/>
+          </div>
+        )}
+        {/* Region modal — controlled by regionOpen state */}
+        {regionOpen&&<RegionSelector region={region} onSelect={r=>{setRegion(r);setRegionOpen(false);}} onClose={()=>setRegionOpen(false)}/>}
         {/* Drop zone */}
         <div style={{marginTop:12,borderRadius:16,overflow:"hidden",border:drag?`1px solid ${GN}0.5)`:err?"1px solid rgba(239,68,68,0.4)":pct===100?`1px solid ${GN}0.4)`:`1px solid ${GN}0.15)`,background:"rgba(13,31,22,0.9)"}}>
           {!pendingFile?(
@@ -2556,6 +2783,12 @@ function WorkspaceShell({initialData,region,setRegion,tradeMode,wasteFactor,taxR
   const [adminOpen,setAdminOpen]=useState(false);
   const [showAddon,setShowAddon]=useState(false);
   const [licenseInfo,setLicenseInfo]=useState({isValid:null,daysRemaining:30});
+  // Lock body scroll on results screen (it manages its own scroll internally)
+  useEffect(()=>{
+    document.body.classList.add("forge-locked");
+    document.body.classList.remove("forge-upload");
+    return()=>{document.body.classList.remove("forge-locked");};
+  },[]);
   const [usage,setUsage]=useState({count:0,addonScans:0});
   const [dbTick,setDbTick]=useState(0);
   const [copilotSeed,setCopilotSeed]=useState(null);
@@ -3751,7 +3984,6 @@ function AppInner(){
   },[]);
 
   const handleAuth  = useCallback(async session=>{
-    // Load saved license into session so SubscriptionWarningBanner has subscription_expiry + plan
     let enriched = {...session};
     try{
       const lic = await dbOne("userLicenses","ENTERPRISE_MONTHLY");
@@ -3761,9 +3993,16 @@ function AppInner(){
       }
     }catch{}
     setUserSession(enriched);
-    setScreen("subscribe");
+    // Trial and free users go straight to upload — no payment gate
+    const plan = (enriched?.plan||'trial').toLowerCase();
+    const status = (enriched?.status||'trial').toLowerCase();
+    if(status==='trial'||status==='trial_expired'||plan==='trial'||plan==='free'){
+      setScreen("upload");
+    }else{
+      setScreen("subscribe");
+    }
     if(enriched?.accessToken) sessionStorage.setItem("FE_token", enriched.accessToken);
-    if(enriched?.plan) sessionStorage.setItem("FE_plan", enriched.plan||"free");
+    if(enriched?.plan) sessionStorage.setItem("FE_plan", enriched.plan||"trial");
   },[]);
   const handleLogout= useCallback(()=>{ setUserSession(null);setResult(null);setFilePreview(null);setFileName("");setScreen("auth"); },[]);
 
@@ -3883,7 +4122,8 @@ const raw  = await callGroq(msgs, 4000, isImage);
         setScreen("upload");
       }} onLogout={handleLogout} paystackKey={PAYSTACK_PUBLIC_KEY}/>}
       {(screen==="upload"||screen==="workspace") && userSession && <SubscriptionWarningBanner userSession={userSession} onGoToPricing={()=>setScreen("subscribe")}/>}
-      {screen==="upload"  && <UploadScreen onFile={handleFile} region={region} setRegion={setRegion} customPrices={customPrices} setCustomPrices={setCustomPrices} tradeMode={tradeMode} setTradeMode={setTradeMode} wasteFactor={wasteFactor} setWasteFactor={setWasteFactor} taxRate={taxRate} setTaxRate={setTaxRate} userSession={userSession} onLogout={handleLogout} paystackKey={PAYSTACK_PUBLIC_KEY}/>}
+      {screen==="upload"  && <UploadScreen onFile={handleFile} region={region} setRegion={setRegion} customPrices={customPrices} setCustomPrices={setCustomPrices} tradeMode={tradeMode} setTradeMode={setTradeMode} wasteFactor={wasteFactor} setWasteFactor={setWasteFactor} taxRate={taxRate} setTaxRate={setTaxRate} userSession={userSession} onLogout={handleLogout} paystackKey={PAYSTACK_PUBLIC_KEY} onOpenMarket={()=>setScreen("market")}/>}
+      {screen==="market"  && <MarketPricesScreen region={region} userSession={userSession} onBack={()=>setScreen("upload")}/>}
       {screen==="loading"   && <LoadingScreen step={loadStep} tradeMode={tradeMode}/>}
       {screen==="workspace" && result && <WorkspaceShell initialData={result} region={region} setRegion={setRegion} tradeMode={tradeMode} wasteFactor={wasteFactor} taxRate={taxRate} onReset={()=>{setResult(null);setFilePreview(null);setFileName("");setScreen("upload");}} dbRefresh={dbRefresh} onQuerySaved={bumpDB} filePreview={filePreview} fileName={fileName} userSession={userSession} paystackKey={PAYSTACK_PUBLIC_KEY}/>}
     </>
