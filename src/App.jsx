@@ -1,9 +1,14 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { TOOLS, ToolRunner, ProjectJourney } from "./ToolsUI.jsx";
+import { forecast as cfForecast, scenarios as cfScenarios, defaultInputs as cfDefaults } from "./cashflow.js";
 import { AlertTriangle, ArrowLeftRight, ArrowUpRight, Building2, CalendarClock, CheckCircle2, ChevronLeft, ChevronRight, Clock, Cloud, Copy, Cpu, CreditCard, Database, Download, ExternalLink, Eye, EyeOff, FileSpreadsheet, FileText, Filter, Globe, HardDrive, Info, Landmark, LayoutDashboard, Lock, LogOut, Mail, Minus, Package, Plus, RefreshCw, RotateCcw, Send, Settings, ShieldAlert, ShoppingCart, Sliders, Star, TrendingUp, Upload, User, Wifi, WifiOff, Wrench, X, Zap } from "lucide-react";
 
 const FONT = "https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Bebas+Neue&family=JetBrains+Mono:wght@400;600;700&display=swap";
 
 const SUPPORT_EMAIL = "aethelgroupltd@gmail.com";
+const SUPPORT_WHATSAPP_LINK = "https://wa.me/2349168856450";
+const SUPPORT_PHONE_DISPLAY = "09168856450";
+const SUPPORT_PHONE_TEL = "+2349168856450";
 
 // ─── RESPONSIVE HOOK ─────────────────────────────────────────────
 function useWindowSize(){
@@ -526,6 +531,72 @@ const API_BASE    = RAILWAY_URL || ""; // empty = use Netlify functions (relativ
 function apiUrl(path){
   return API_BASE ? `${API_BASE}${path}` : path;
 }
+
+// Small AI helper: every AI request goes through the backend (auto model/key failover there).
+// Nothing in the browser talks to an AI vendor directly and no AI key ever ships in the app.
+async function askBackendAI(prompt,max=400){
+  let tok="";try{tok=sessionStorage.getItem("FE_token")||"";}catch{}
+  const r=await fetch(apiUrl("/api/analyze"),{
+    method:"POST",
+    headers:{"Content-Type":"application/json",...(tok?{Authorization:"Bearer "+tok}:{})},
+    body:JSON.stringify({msgs:[{role:"user",content:prompt}],max}),
+  });
+  if(!r.ok) throw new Error("AI error "+r.status);
+  const d=await r.json();
+  const res=typeof d.result==="string"?JSON.parse(d.result):d.result;
+  if(!res||res._parseError) throw new Error("AI returned no usable answer");
+  return res;
+}
+
+// ── PRICE HELPERS START ──────────────────────────────────────────
+// Saved prices stay on the phone, and a rise alert only fires on a real jump.
+// The 5% rule matters: the prices are estimates and wobble a little between loads.
+const PRICE_ALERT_PCT = 5;
+function feLoad(key,fallback=null){try{const v=localStorage.getItem(key);return v?JSON.parse(v):fallback;}catch{return fallback;}}
+function feSave(key,val){try{localStorage.setItem(key,JSON.stringify(val));return true;}catch{return false;}}
+function toUsdMap(prices){
+  const out={};
+  if(!prices||typeof prices!=="object") return out;
+  for(const [k,v] of Object.entries(prices)){
+    const n=typeof v==="number"?v:(v&&typeof v==="object"?(typeof v.usd==="number"?v.usd:(typeof v.usd_low==="number"&&typeof v.usd_high==="number"?(v.usd_low+v.usd_high)/2:NaN)):NaN);
+    if(Number.isFinite(n)&&n>0) out[k]=n;
+  }
+  return out;
+}
+function detectPriceRises(prevMap,nextMap,thresholdPct=PRICE_ALERT_PCT){
+  const out=[];
+  for(const k of Object.keys(nextMap||{})){
+    const a=prevMap?.[k],b=nextMap[k];
+    if(typeof a==="number"&&a>0&&typeof b==="number"&&b>0){
+      const pct=(b-a)/a*100;
+      if(pct>=thresholdPct) out.push({key:k,from:a,to:b,pct:Math.round(pct*10)/10});
+    }
+  }
+  return out.sort((x,y)=>y.pct-x.pct);
+}
+const PRICE_LABELS={steel_rebar_ton:"Steel rebar",cement_bag_50kg:"Cement",lumber_mbf:"Lumber",copper_lb:"Copper",concrete_cu_yd:"Concrete",
+  concrete_m3:"Concrete",steel_ton:"Steel rebar",cement_bag:"Cement",sand_m3:"Sand",bricks_1000:"Blocks / bricks",timber_m3:"Timber",labor_day:"Skilled labour",paint_liter:"Paint",tile_m2:"Floor tiles"};
+function describeRises(rises){return rises.slice(0,4).map(r=>`${PRICE_LABELS[r.key]||r.key} +${r.pct}%`).join(" · ");}
+function ageText(ms){const m=Math.round(ms/60000);return m<2?"just now":m<90?m+" min ago":m<2160?Math.round(m/60)+" h ago":Math.round(m/1440)+" days ago";}
+async function askNotifyPermission(){
+  try{
+    if(typeof Notification==="undefined") return "unsupported";
+    if(Notification.permission==="granted") return "granted";
+    if(Notification.permission==="denied") return "denied";
+    return await Notification.requestPermission();
+  }catch{return "unsupported";}
+}
+async function notifyUser(title,body){
+  try{
+    if(typeof Notification==="undefined"||Notification.permission!=="granted") return false;
+    if(navigator.serviceWorker){
+      const reg=await navigator.serviceWorker.getRegistration();
+      if(reg&&reg.showNotification){await reg.showNotification(title,{body,icon:"/icons/icon-192.png",badge:"/icons/icon-96.png",tag:"fe-price-rise"});return true;}
+    }
+    new Notification(title,{body,icon:"/icons/icon-192.png"});return true;
+  }catch{return false;}
+}
+// ── PRICE HELPERS END ────────────────────────────────────────────
 
 // ── ADMIN CONFIGURATION ──────────────────────────────────────
 // Admin credentials are checked server-side only — never store them here
@@ -1096,17 +1167,150 @@ function HistoryPanel({userSession,dbRefresh}){
   </div>);}
 
 // ─── ADMIN PANEL ──────────────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════
+// AI ENGINE HEALTH — owner only. Needs the ADMIN_KEY set in Render.
+// Nothing about the engines is stored in this app: names, models and errors all come from the backend
+// after the key is accepted, so ordinary users never see them.
+// ═══════════════════════════════════════════════════════════════
+function EngineHealthPanel(){
+  const [adminKey,setAdminKey]=useState(()=>{try{return sessionStorage.getItem("FE_adminKey")||"";}catch{return "";}});
+  const [data,setData]=useState(null);
+  const [tests,setTests]=useState(null);
+  const [busy,setBusy]=useState("");
+  const [err,setErr]=useState("");
+  const [open,setOpen]=useState(false);
+
+  const ago=sec=>sec==null?"":sec<90?sec+"s":sec<5400?Math.round(sec/60)+"m":Math.round(sec/3600)+"h";
+  const chipColor=st=>st==="available"?"#10b981":st==="cooling-down"?"#f59e0b":st==="no-key"?"rgba(255,255,255,0.3)":"#ef4444";
+
+  const call=async(action)=>{
+    const k=adminKey.trim();
+    if(!k){setErr("Enter your admin key first.");return null;}
+    setBusy(action);setErr("");
+    try{
+      const r=await fetch(apiUrl("/api/admin-engines"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({adminKey:k,action})});
+      const d=await r.json().catch(()=>({}));
+      if(!r.ok){ if(r.status===401){try{sessionStorage.removeItem("FE_adminKey");}catch{}} throw new Error(d.error||("Server answered "+r.status)); }
+      try{sessionStorage.setItem("FE_adminKey",k);}catch{}
+      return d;
+    }catch(e){setErr(String(e.message||e));return null;}
+    finally{setBusy("");}
+  };
+  const load=async()=>{const d=await call("status");if(d)setData(d);};
+  const runTest=async()=>{const d=await call("test");if(d){setTests(d.results);setData(prev=>({...(prev||{}),engines:d.engines,serverTime:d.tested}));}};
+  const reset=async()=>{const d=await call("reset");if(d)await load();};
+  const btn=(label,fn,key,color)=>(
+    <button onClick={fn} disabled={!!busy} style={{flex:1,padding:"8px 6px",borderRadius:8,border:`1px solid ${color}55`,background:`${color}14`,color,fontSize:10,fontWeight:700,cursor:busy?"wait":"pointer",opacity:busy&&busy!==key?0.5:1}}>
+      {busy===key?"Working…":label}
+    </button>
+  );
+
+  return(
+    <div style={{borderRadius:12,border:"1px solid rgba(99,102,241,0.3)",background:"rgba(99,102,241,0.05)"}}>
+      <button onClick={()=>setOpen(o=>!o)} style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"space-between",padding:"11px 14px",background:"none",border:"none",cursor:"pointer",color:"#a5b4fc"}}>
+        <span style={{display:"flex",alignItems:"center",gap:8,fontSize:12,fontWeight:700}}><Cpu size={14}/>AI Engine Health <span style={{fontSize:9,opacity:0.6,fontWeight:500}}>(owner only)</span></span>
+        <ChevronRight size={14} style={{transform:open?"rotate(90deg)":"none",transition:"0.2s"}}/>
+      </button>
+      {open&&(
+        <div style={{padding:"0 14px 14px",display:"flex",flexDirection:"column",gap:10}}>
+          <div style={{display:"flex",gap:6}}>
+            <input type="password" autoComplete="off" value={adminKey} onChange={e=>setAdminKey(e.target.value)} placeholder="Admin key" style={{flex:1,minWidth:0,padding:"9px 10px",borderRadius:8,border:"1px solid rgba(255,255,255,0.12)",background:"rgba(0,0,0,0.3)",color:"#fff",fontSize:12,outline:"none"}}/>
+            <button onClick={load} disabled={!!busy} style={{padding:"9px 14px",borderRadius:8,border:"none",background:"#6366f1",color:"#fff",fontSize:11,fontWeight:800,cursor:"pointer"}}>{busy==="status"?"…":"Check"}</button>
+          </div>
+          {err&&<p style={{color:"#f87171",fontSize:10,margin:0,lineHeight:1.5}}>{err}</p>}
+          {data&&<>
+            <div style={{display:"flex",gap:6}}>
+              {btn("Run live test",runTest,"test","#10b981")}
+              {btn("Refresh",load,"status","#60a5fa")}
+              {btn("Clear cooldowns",reset,"reset","#f59e0b")}
+            </div>
+            <p style={{color:"rgba(255,255,255,0.3)",fontSize:9,margin:0}}>Server uptime {data.uptimeMin} min · the live test sends one tiny request to each engine (a few tokens, near-zero cost).</p>
+            {tests&&<div style={{padding:10,borderRadius:8,background:"rgba(0,0,0,0.25)"}}>
+              <p style={{color:"rgba(255,255,255,0.5)",fontSize:10,fontWeight:700,margin:"0 0 6px"}}>Live test result</p>
+              {tests.map(t=>(
+                <div key={t.provider} style={{fontSize:10,lineHeight:1.7,color:"rgba(255,255,255,0.65)"}}>
+                  <b style={{textTransform:"uppercase"}}>{t.provider}</b>{" "}
+                  {["text","vision"].filter(k=>t[k]).map(k=>(
+                    <span key={k} style={{marginRight:10,color:t[k].ok?"#10b981":"#f87171"}}>{k} {t[k].ok?"✓ "+t[k].model+" ("+t[k].ms+"ms)":"✗ "+String(t[k].error||"").slice(0,90)}</span>
+                  ))}
+                </div>
+              ))}
+            </div>}
+            {(data.engines||[]).map(e=>(
+              <div key={e.provider} style={{padding:10,borderRadius:10,background:"rgba(0,0,0,0.22)",border:`1px solid ${e.keysConfigured?"rgba(255,255,255,0.08)":"rgba(239,68,68,0.3)"}`}}>
+                <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:5}}>
+                  <b style={{color:"#fff",fontSize:12,textTransform:"uppercase",letterSpacing:"0.05em"}}>{e.provider}</b>
+                  <span style={{padding:"2px 8px",borderRadius:99,fontSize:9,fontWeight:800,background:e.keysConfigured?"rgba(16,185,129,0.15)":"rgba(239,68,68,0.15)",color:e.keysConfigured?"#10b981":"#f87171"}}>{e.keysConfigured?e.keysConfigured+" API key"+(e.keysConfigured>1?"s":""):"NO API KEY"}</span>
+                </div>
+                {e.discovery&&<p style={{color:"rgba(255,255,255,0.35)",fontSize:9,margin:"0 0 4px"}}>Model list: {e.discovery.source==="live"?e.discovery.modelsFound+" found live":e.discovery.source==="fixed"?"fixed":"using built-in fallback"+(e.discovery.error?" ("+e.discovery.error.slice(0,60)+")":"")}</p>}
+                <p style={{color:e.lastOk?"rgba(16,185,129,0.8)":"rgba(255,255,255,0.3)",fontSize:10,margin:"0 0 2px"}}>{e.lastOk?"Last success: "+e.lastOk.model+" · "+ago(e.lastOk.agoSec)+" ago · "+e.lastOk.ms+"ms":"No success yet since the server last restarted"}</p>
+                {e.lastError&&<p style={{color:"rgba(248,113,113,0.85)",fontSize:10,margin:"0 0 4px",wordBreak:"break-word"}}>Last error ({ago(e.lastError.agoSec)} ago): {String(e.lastError.msg||"").slice(0,140)}</p>}
+                {[["Vision models",e.vision],["Text models",e.text]].map(([label,list])=>(list&&list.length>0)&&(
+                  <div key={label} style={{marginTop:6}}>
+                    <p style={{color:"rgba(255,255,255,0.4)",fontSize:9,fontWeight:700,margin:"0 0 3px",textTransform:"uppercase",letterSpacing:"0.1em"}}>{label}</p>
+                    {list.map(m=>(
+                      <div key={m.model} style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,padding:"3px 0",borderBottom:"1px solid rgba(255,255,255,0.04)"}}>
+                        <span style={{fontFamily:"JetBrains Mono, monospace",fontSize:9,color:"rgba(255,255,255,0.7)",minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{m.model}</span>
+                        <span style={{display:"flex",alignItems:"center",gap:6,flexShrink:0}}>
+                          {(m.ok>0||m.fail>0)&&<span style={{fontSize:8,color:"rgba(255,255,255,0.3)"}}>{m.ok}✓ {m.fail}✗</span>}
+                          <span style={{padding:"1px 7px",borderRadius:99,fontSize:8,fontWeight:800,color:chipColor(m.state),border:`1px solid ${chipColor(m.state)}55`}}>{m.state}{m.state==="cooling-down"&&m.retryInSec?" "+m.retryInSec+"s":""}</span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            ))}
+            {data.config&&<div style={{padding:10,borderRadius:8,background:"rgba(0,0,0,0.2)",fontSize:10,lineHeight:1.8,color:"rgba(255,255,255,0.55)"}}>
+              <b style={{color:"rgba(255,255,255,0.7)"}}>Server settings</b><br/>
+              {[["Database",data.config.databaseConfigured],["Custom login secret (JWT)",data.config.jwtSecretCustom],["Encryption key",data.config.encryptKeySet],["Paystack",data.config.paystackConfigured]].map(([l,v])=>(
+                <span key={l} style={{display:"inline-block",marginRight:12,color:v?"#10b981":"#f87171"}}>{v?"✓":"✗"} {l}</span>
+              ))}
+            </div>}
+          </>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AdminPanel({onClose,onRefreshLicense}){
+  const [unlocked,setUnlocked]=useState(false);
+  const [gateKey,setGateKey]=useState(()=>{try{return sessionStorage.getItem("FE_adminKey")||"";}catch{return "";}});
+  const [gateErr,setGateErr]=useState("");
+  const [gateBusy,setGateBusy]=useState(false);
+  // The key is checked by the server, not by this app, so nothing in the browser can be edited to bypass it.
+  const unlock=async()=>{
+    const k=gateKey.trim(); if(!k){setGateErr("Enter your admin key.");return;}
+    setGateBusy(true);setGateErr("");
+    try{
+      const r=await fetch(apiUrl("/api/admin-engines"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({adminKey:k,action:"status"})});
+      const d=await r.json().catch(()=>({}));
+      if(!r.ok) throw new Error(d.error||("Server answered "+r.status));
+      try{sessionStorage.setItem("FE_adminKey",k);}catch{}
+      setUnlocked(true);
+    }catch(e){setGateErr(String(e.message||e));try{sessionStorage.removeItem("FE_adminKey");}catch{}}
+    finally{setGateBusy(false);}
+  };
   const [lics,setLics]=useState([]);const [status,setStatus]=useState("");const [busy,setBusy]=useState(false);const importRef=useRef();
   const scan=async()=>{try{const db=await openDB();const r=db.transaction("userLicenses","readonly").objectStore("userLicenses").getAll();r.onsuccess=()=>setLics(r.result||[]);}catch(e){alert("Scan error: "+e.message);}};
   return(
-    <div style={{position:"fixed",inset:0,zIndex:50,display:"flex",alignItems:"center",justifyContent:"center",padding:16,background:"rgba(0,0,0,0.8)"}} onClick={onClose}>
-      <Card style={{width:"100%",maxWidth:500,overflow:"hidden"}} onClick={e=>e.stopPropagation()}>
+    <div style={{position:"fixed",inset:0,zIndex:50,display:"flex",alignItems:"center",justifyContent:"center",padding:16,background:"rgba(0,0,0,0.8)"}} onClick={e=>{if(e.target===e.currentTarget)onClose();}}>
+      <Card style={{width:"100%",maxWidth:500,overflow:"hidden"}}>
         <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"13px 18px",borderBottom:`1px solid ${GN}0.12)`,background:`${GN}0.04)`}}>
-          <div style={{display:"flex",alignItems:"center",gap:8}}><ShieldAlert size={15} style={{color:"#10b981"}}/><p style={{color:"#fff",fontWeight:700,fontSize:12,margin:0}}>Debug & Backup Panel</p></div>
+          <div style={{display:"flex",alignItems:"center",gap:8}}><ShieldAlert size={15} style={{color:"#10b981"}}/><p style={{color:"#fff",fontWeight:700,fontSize:12,margin:0}}>Owner Panel</p></div>
           <button onClick={onClose} style={{background:"none",border:"none",cursor:"pointer",color:"rgba(255,255,255,0.3)"}}><X size={15}/></button>
         </div>
+        {!unlocked?(
+          <div style={{padding:18,display:"flex",flexDirection:"column",gap:10}}>
+            <p style={{color:"rgba(255,255,255,0.55)",fontSize:11,margin:0,lineHeight:1.6}}>Owner access only. Enter your admin key to continue.</p>
+            <input type="password" autoComplete="off" value={gateKey} onChange={e=>setGateKey(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")unlock();}} placeholder="Admin key" style={{padding:"11px 12px",borderRadius:9,border:"1px solid rgba(255,255,255,0.12)",background:"rgba(0,0,0,0.3)",color:"#fff",fontSize:13,outline:"none"}}/>
+            {gateErr&&<p style={{color:"#f87171",fontSize:11,margin:0}}>{gateErr}</p>}
+            <button onClick={unlock} disabled={gateBusy} style={{padding:"11px 0",borderRadius:9,border:"none",background:"#6366f1",color:"#fff",fontWeight:800,fontSize:12,cursor:"pointer"}}>{gateBusy?"Checking…":"Unlock"}</button>
+          </div>
+        ):(
         <div style={{padding:18,maxHeight:"70vh",overflowY:"auto",display:"flex",flexDirection:"column",gap:12}}>
+          <EngineHealthPanel/>
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
             <button onClick={async()=>{setBusy(true);await exportLocalSystemBackup();setBusy(false);}} style={{padding:14,borderRadius:12,border:"1px solid rgba(96,165,250,0.25)",background:"rgba(96,165,250,0.08)",color:"#60a5fa",cursor:"pointer",fontSize:11,fontWeight:700}}>{busy?"Packaging...":"Export Backup"}</button>
             <div><input ref={importRef} type="file" accept=".json" style={{display:"none"}} onChange={async e=>{try{const r=await importBackupFromFile(e);if(r.success){setStatus("Restored: "+new Date(r.timestamp).toLocaleDateString());onRefreshLicense?.();}}catch(err){setStatus("Failed: "+err);}}}/>
@@ -1121,6 +1325,7 @@ function AdminPanel({onClose,onRefreshLicense}){
           <RestoreLicensePanel onRestored={()=>{onRefreshLicense?.();setStatus("License restored");}}/>
           <DeviceLinkPanel userSession={null}/>
         </div>
+        )}
       </Card>
     </div>
   );
@@ -1782,6 +1987,159 @@ function DeleteAccountPanel({userSession, onDeleted}){
 // ═══════════════════════════════════════════════════════════════
 // AUTH SCREEN
 // ═══════════════════════════════════════════════════════════════
+// ─── HELP CENTER ───────────────────────────────────────────────
+const HELP_FAQ = [
+  ["My analysis failed or says engines are busy","Wait about a minute and try again. Make sure the file is a clear PDF or image and is within your plan's size limit. If it keeps failing, tap Report a problem and tell us the file name and the time it happened."],
+  ["What is the maximum file size?","Free trial 10 MB, Basic 25 MB, Starter 50 MB, Pro 150 MB, Enterprise 200 MB. Large images are compressed automatically before upload."],
+  ["How does the free trial work?","The trial lasts 3 days and includes 3 scans. When either runs out, choose a plan to continue. Your saved work stays in your account."],
+  ["I paid but my plan is not active","Log out and log in again first. If it is still not active, send us your payment reference by email or WhatsApp and we will activate it."],
+  ["Are the material prices live?","Prices are indicative market estimates loaded when you tap Refresh. The last saved prices stay on screen. Always confirm with your supplier before ordering."],
+  ["The app will not load on my phone","Close the browser tab and open the site again. If you still see a blank page, clear the site data for this website in your browser settings, then reopen it. Tell us your phone model and browser if it continues."],
+];
+function HelpCenter({onClose}){
+  const [openQ,setOpenQ]=useState(-1);
+  const mail=(subject,body)=>"mailto:"+SUPPORT_EMAIL+"?subject="+encodeURIComponent(subject)+"&body="+encodeURIComponent(body||"");
+  const wa=(text)=>SUPPORT_WHATSAPP_LINK+"?text="+encodeURIComponent(text);
+  const tile={display:"block",textDecoration:"none",padding:"13px 14px",borderRadius:12,border:"1px solid rgba(255,255,255,0.1)",background:"rgba(255,255,255,0.04)",color:"#fff"};
+  return(
+    <div onClick={e=>{if(e.target===e.currentTarget)onClose();}} style={{position:"fixed",inset:0,zIndex:10000,overflowY:"auto",WebkitOverflowScrolling:"touch",background:"rgba(2,6,12,0.94)",fontFamily:"Space Grotesk, sans-serif",padding:"16px 14px 40px"}}>
+      <div style={{maxWidth:520,margin:"0 auto"}}>
+        <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:14}}>
+          <h2 style={{color:"#fff",fontSize:18,fontWeight:800,margin:0}}>Help Center</h2>
+          <button onClick={onClose} aria-label="Close" style={{padding:"8px 14px",borderRadius:9,border:"1px solid rgba(255,255,255,0.18)",background:"transparent",color:"rgba(255,255,255,0.7)",fontSize:12,fontWeight:700,cursor:"pointer"}}>Close</button>
+        </div>
+        <a href={wa("Hello AETHEL GROUP LTD, I need help with ForgeEstimate.")} target="_blank" rel="noopener noreferrer" style={{display:"flex",alignItems:"center",justifyContent:"center",gap:8,padding:"14px",borderRadius:12,background:"#25D366",color:"#04210f",fontWeight:900,fontSize:13,textDecoration:"none",marginBottom:10}}>
+          💬 Message AETHEL GROUP LTD on WhatsApp
+        </a>
+        <p style={{color:"rgba(255,255,255,0.45)",fontSize:11,textAlign:"center",margin:"0 0 16px"}}>
+          <a href={"tel:"+SUPPORT_PHONE_TEL} style={{color:"#10b981",textDecoration:"none",fontWeight:700}}>{SUPPORT_PHONE_DISPLAY}</a> · <a href={"mailto:"+SUPPORT_EMAIL} style={{color:"#10b981",textDecoration:"none",fontWeight:700}}>{SUPPORT_EMAIL}</a>
+        </p>
+        <div style={{display:"grid",gap:8,marginBottom:20}}>
+          <a href={mail("ForgeEstimate: problem report","Describe the problem:\n\nWhat you did:\n\nPhone/computer and browser:\n")} style={tile}><b style={{fontSize:13}}>🛠 Report a problem</b><div style={{color:"rgba(255,255,255,0.5)",fontSize:11,marginTop:3}}>Something is not working. Email us the details.</div></a>
+          <a href={mail("ForgeEstimate: enquiry","")} style={tile}><b style={{fontSize:13}}>❓ General enquiry</b><div style={{color:"rgba(255,255,255,0.5)",fontSize:11,marginTop:3}}>Plans, features, pricing or how to use the app.</div></a>
+          <a href={mail("ForgeEstimate: partnership","Company name:\nCountry:\nHow would you like to work with us:\n")} style={tile}><b style={{fontSize:13}}>🤝 Partnership</b><div style={{color:"rgba(255,255,255,0.5)",fontSize:11,marginTop:3}}>Distributors, resellers and company accounts.</div></a>
+        </div>
+        <h3 style={{color:"rgba(255,255,255,0.6)",fontSize:11,letterSpacing:1.2,textTransform:"uppercase",margin:"0 0 8px"}}>Common questions</h3>
+        {HELP_FAQ.map(([q,a],i)=>(
+          <div key={i} style={{borderRadius:11,border:"1px solid rgba(255,255,255,0.08)",background:"rgba(255,255,255,0.03)",marginBottom:7,overflow:"hidden"}}>
+            <button onClick={()=>setOpenQ(openQ===i?-1:i)} style={{width:"100%",textAlign:"left",padding:"12px 14px",background:"none",border:"none",color:"#fff",fontSize:12,fontWeight:700,cursor:"pointer",display:"flex",justifyContent:"space-between",gap:10,fontFamily:"inherit"}}>
+              <span>{q}</span><span style={{color:"#10b981"}}>{openQ===i?"−":"+"}</span>
+            </button>
+            {openQ===i&&<p style={{margin:0,padding:"0 14px 13px",color:"rgba(255,255,255,0.65)",fontSize:12,lineHeight:1.55}}>{a}</p>}
+          </div>
+        ))}
+        <p style={{color:"rgba(255,255,255,0.25)",fontSize:10,textAlign:"center",marginTop:22}}>Aethel Group Ltd</p>
+      </div>
+    </div>
+  );
+}
+function HelpButton({label,style}){
+  const [open,setOpen]=useState(false);
+  return(<>
+    <button onClick={()=>setOpen(true)} style={{cursor:"pointer",touchAction:"manipulation",...style}}>{label}</button>
+    {open&&<HelpCenter onClose={()=>setOpen(false)}/>}
+  </>);
+}
+
+// ─── TOOLS HUB + 90-DAY CASH-FLOW PREDICTOR ────────────────────
+const CF_FIELDS=[
+  ["contractValue","Contract value","number"],["totalCost","Total cost to build","number"],["durationMonths","Duration (months)","number"],
+  ["startDate","Start date","date"],["asAtDate","Forecast from (today)","date"],["openingCash","Cash in bank now","number"],["bufferCash","Safety buffer to keep","number"],
+  ["advancePct","Advance payment %","number"],["retentionPct","Retention held by client %","number"],["retentionAtCompletionPct","Retention released at completion %","number"],
+  ["dlpMonths","Defects period (months)","number"],["paymentTermsDays","Client pays after (days)","number"],["extraDelayDays","Extra client delay (days)","number"],
+  ["subSharePct","Share of cost paid to subcontractors %","number"],["subRetentionPct","Retention you hold on subs %","number"],
+];
+function CashFlowTool({onBack,prefill}){
+  const pfc=prefill&&prefill.ready>0?prefill:null;
+  const [inp,setInp]=useState(()=>({...cfDefaults(),...(feLoad("FE_cf_inputs")||{}),...(pfc?.p||{})}));
+  const [res,setRes]=useState(null);
+  const [copied,setCopied]=useState(false);
+  const set=(k,v)=>setInp(o=>({...o,[k]:v}));
+  const run=()=>{
+    const clean={...inp};
+    CF_FIELDS.forEach(([k,,t])=>{if(t==="number")clean[k]=Number(inp[k]);});
+    feSave("FE_cf_inputs",inp);
+    const f=cfForecast(clean);
+    setRes(f.ok?{f,sc:cfScenarios(clean)}:{errors:f.errors});
+  };
+  const fmt=n=>Number(n).toLocaleString(undefined,{maximumFractionDigits:0});
+  const col={OK:"#10b981",WARNING:"#fbbf24",CRITICAL:"#ef4444"};
+  const box={padding:"10px 12px",borderRadius:11,background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.08)"};
+  const inS={width:"100%",boxSizing:"border-box",padding:"9px 10px",borderRadius:8,border:"1px solid rgba(255,255,255,0.15)",background:"rgba(0,0,0,0.35)",color:"#fff",fontSize:13,fontFamily:"inherit"};
+  const f=res?.f;
+  let chart=null;
+  if(f){
+    const pts=[{x:0,y:Number(inp.openingCash)},...f.weeks.map((w,i)=>({x:i+1,y:w.closing}))];
+    const lo=Math.min(0,Number(inp.bufferCash),...pts.map(p=>p.y)),hi=Math.max(Number(inp.bufferCash),...pts.map(p=>p.y),1);
+    const X=x=>10+x/13*300,Y=y=>110-(y-lo)/((hi-lo)||1)*100;
+    chart=(<svg viewBox="0 0 320 120" style={{width:"100%",height:"auto",display:"block"}} role="img" aria-label="Projected cash balance by week">
+      <line x1="10" x2="310" y1={Y(0)} y2={Y(0)} stroke="#ef4444" strokeDasharray="3 3" strokeWidth="1"/>
+      <line x1="10" x2="310" y1={Y(Number(inp.bufferCash))} y2={Y(Number(inp.bufferCash))} stroke="#fbbf24" strokeDasharray="3 3" strokeWidth="1"/>
+      <polyline fill="none" stroke="#10b981" strokeWidth="2" points={pts.map(p=>X(p.x)+","+Y(p.y)).join(" ")}/>
+    </svg>);
+  }
+  const summary=f?`Cash-flow forecast (90 days from ${inp.asAtDate})\nStatus: ${f.status}\nLowest balance: ${fmt(f.minBalance)} on ${f.minDate}\nFunding gap to keep buffer: ${fmt(f.fundingGap)}\n`+f.warnings.join("\n"):"";
+  return(
+    <div>
+      <button onClick={onBack} style={{background:"none",border:"none",color:"#10b981",fontSize:12,fontWeight:700,cursor:"pointer",padding:"0 0 10px"}}>← Tools</button>
+      <h3 style={{color:"#fff",fontSize:16,margin:"0 0 4px"}}>90-Day Cash-Flow Predictor</h3>
+      {pfc&&<div style={{padding:"10px 12px",borderRadius:11,background:"rgba(255,255,255,0.04)",border:"1px solid rgba(16,185,129,0.4)",color:"#34d399",fontSize:11,marginBottom:10}}>✨ Filled from your estimate. {pfc.note}</div>}
+      <p style={{color:"rgba(255,255,255,0.5)",fontSize:11,margin:"0 0 12px",lineHeight:1.5}}>See when your money comes in and goes out, and whether you will run short. Your inputs are saved on this device.</p>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:10}}>
+        {CF_FIELDS.map(([k,l,t])=>(<label key={k} style={{display:"block",color:"rgba(255,255,255,0.55)",fontSize:10,fontWeight:700}}>{l}
+          <input type={t} inputMode={t==="number"?"decimal":undefined} value={inp[k]} onChange={e=>set(k,e.target.value)} style={{...inS,marginTop:3}}/></label>))}
+        <label style={{color:"rgba(255,255,255,0.55)",fontSize:10,fontWeight:700}}>Payment curve
+          <select value={inp.curve} onChange={e=>set("curve",e.target.value)} style={{...inS,marginTop:3}}><option value="s">S-curve (slow, fast, slow)</option><option value="linear">Even each month</option></select></label>
+        <label style={{color:"rgba(255,255,255,0.55)",fontSize:10,fontWeight:700}}>Pay subs only when paid
+          <select value={inp.payWhenPaid?"y":"n"} onChange={e=>set("payWhenPaid",e.target.value==="y")} style={{...inS,marginTop:3}}><option value="n">No</option><option value="y">Yes</option></select></label>
+      </div>
+      <button onClick={run} style={{width:"100%",padding:13,borderRadius:11,border:"none",background:"linear-gradient(135deg,#10b981,#059669)",color:"#000",fontWeight:900,fontSize:13,cursor:"pointer",marginBottom:14}}>Forecast my cash</button>
+      {res?.errors&&<div style={{...box,borderColor:"rgba(239,68,68,0.4)",color:"#f87171",fontSize:12}}>{res.errors.map((e,i)=><div key={i}>• {e}</div>)}</div>}
+      {f&&(<div>
+        <div style={{...box,borderColor:col[f.status],marginBottom:8}}>
+          <b style={{color:col[f.status],fontSize:14}}>{f.status==="OK"?"✅ Cash stays healthy":f.status==="WARNING"?"⚠️ Below your buffer":"🚨 Cash runs out"}</b>
+          <div style={{color:"rgba(255,255,255,0.75)",fontSize:12,marginTop:4}}>Lowest balance <b>{fmt(f.minBalance)}</b> on {f.minDate}. Funding gap <b>{fmt(f.fundingGap)}</b>.</div>
+        </div>
+        <div style={{...box,marginBottom:8}}>{chart}<div style={{color:"rgba(255,255,255,0.4)",fontSize:9,marginTop:4}}>Green: balance by week · yellow: buffer · red: zero</div></div>
+        {f.warnings.map((w,i)=><div key={i} style={{...box,color:"#fbbf24",fontSize:11,marginBottom:6}}>⚠️ {w}</div>)}
+        <h4 style={{color:"rgba(255,255,255,0.6)",fontSize:11,margin:"12px 0 6px"}}>If the client pays late</h4>
+        <div style={{...box,fontSize:11,color:"rgba(255,255,255,0.75)",marginBottom:10}}>
+          {res.sc.map(r=><div key={r.extraDays} style={{display:"flex",justifyContent:"space-between",padding:"3px 0"}}><span>{r.extraDays===0?"As planned":"+"+r.extraDays+" days"}</span><span style={{color:col[r.status]}}>Low {fmt(r.minBalance)} · gap {fmt(r.fundingGap)}</span></div>)}
+        </div>
+        <h4 style={{color:"rgba(255,255,255,0.6)",fontSize:11,margin:"0 0 6px"}}>Week by week</h4>
+        <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:11,color:"rgba(255,255,255,0.8)"}}>
+          <thead><tr style={{color:"rgba(255,255,255,0.4)",textAlign:"right"}}><th style={{textAlign:"left"}}>Week of</th><th>In</th><th>Out</th><th>Balance</th></tr></thead>
+          <tbody>{f.weeks.map(w=><tr key={w.weekStart} style={{textAlign:"right",borderTop:"1px solid rgba(255,255,255,0.06)"}}><td style={{textAlign:"left",padding:"4px 0"}}>{w.weekStart}</td><td>{fmt(w.inflow)}</td><td>{fmt(w.outflow)}</td><td style={{color:w.closing<0?"#ef4444":"#fff"}}>{fmt(w.closing)}</td></tr>)}</tbody>
+        </table></div>
+        <p style={{color:"rgba(255,255,255,0.35)",fontSize:10,lineHeight:1.5,margin:"10px 0"}}>Assumptions: costs spread with progress; client pays certificates after the stated days; payments before today are assumed to be in your bank balance. This is a planning estimate, not accounting advice.</p>
+        <button onClick={()=>{try{navigator.clipboard.writeText(summary).then(()=>setCopied(true));}catch{}}} style={{padding:"9px 14px",borderRadius:9,border:"1px solid rgba(255,255,255,0.2)",background:"transparent",color:"#fff",fontSize:11,fontWeight:700,cursor:"pointer"}}>{copied?"Copied":"Copy summary"}</button>
+      </div>)}
+    </div>
+  );
+}
+function ToolsHub({onClose}){
+  const [tool,setTool]=useState(null);
+  return(
+    <div onClick={e=>{if(e.target===e.currentTarget)onClose();}} style={{position:"fixed",inset:0,zIndex:10000,overflowY:"auto",WebkitOverflowScrolling:"touch",background:"rgba(2,6,12,0.95)",fontFamily:"Space Grotesk, sans-serif",padding:"16px 14px 40px"}}>
+      <div style={{maxWidth:520,margin:"0 auto"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+          <h2 style={{color:"#fff",fontSize:18,fontWeight:800,margin:0}}>Tools</h2>
+          <button onClick={onClose} style={{padding:"8px 14px",borderRadius:9,border:"1px solid rgba(255,255,255,0.18)",background:"transparent",color:"rgba(255,255,255,0.7)",fontSize:12,fontWeight:700,cursor:"pointer"}}>Close</button>
+        </div>
+        {!tool&&TOOLS.map(t=><button key={t.id} onClick={()=>setTool(t.id)} style={{width:"100%",textAlign:"left",padding:"14px",borderRadius:12,border:"1px solid rgba(255,255,255,0.12)",background:"rgba(255,255,255,0.04)",color:"#fff",cursor:"pointer",fontFamily:"inherit",marginBottom:8}}><b style={{fontSize:14}}>{t.icon} {t.title}</b><div style={{color:"rgba(255,255,255,0.55)",fontSize:11,marginTop:3}}>{t.blurb}</div></button>)}
+        {!tool&&<button onClick={()=>setTool("cash")} style={{width:"100%",textAlign:"left",padding:"14px",borderRadius:12,border:"1px solid rgba(16,185,129,0.3)",background:"rgba(16,185,129,0.07)",color:"#fff",cursor:"pointer",fontFamily:"inherit"}}>
+          <b style={{fontSize:14}}>💰 90-Day Cash-Flow Predictor</b><div style={{color:"rgba(255,255,255,0.55)",fontSize:11,marginTop:3}}>Know if you will run out of cash before the client pays.</div></button>}
+        {tool==="cash"&&<CashFlowTool onBack={()=>setTool(null)}/>}
+        {tool&&tool!=="cash"&&TOOLS.find(t=>t.id===tool)&&<ToolRunner key={tool} tool={TOOLS.find(t=>t.id===tool)} onBack={()=>setTool(null)} askAI={askBackendAI}/>}
+      </div>
+    </div>
+  );
+}
+function ToolsButton({label,style}){
+  const [open,setOpen]=useState(false);
+  return(<><button onClick={()=>setOpen(true)} style={{cursor:"pointer",touchAction:"manipulation",...style}}>{label}</button>{open&&<ToolsHub onClose={()=>setOpen(false)}/>}</>);
+}
+
 function AuthScreen({onAuth}){
   const [mode,setMode]=useState("login");const [email,setEmail]=useState("");const [pass,setPass]=useState("");const [showPass,setShowPass]=useState(false);const [busy,setBusy]=useState(false);const [error,setError]=useState("");
   const [dbConfig,setDbConfig]=useState(null);const [showConfig,setShowConfig]=useState(false);
@@ -1795,6 +2153,9 @@ function AuthScreen({onAuth}){
     <div style={{...BG,display:"flex",alignItems:"center",justifyContent:"center",padding:16,fontFamily:"Space Grotesk, sans-serif",minHeight:"100vh"}}>
       <link href={FONT} rel="stylesheet"/>
       <GlobalBackground/>
+      <div style={{position:"fixed",left:0,right:0,bottom:12,zIndex:5,textAlign:"center"}}>
+        <HelpButton label="Need help? Contact us" style={{background:"rgba(0,0,0,0.45)",border:"1px solid rgba(255,255,255,0.15)",color:"rgba(255,255,255,0.7)",borderRadius:20,padding:"7px 16px",fontSize:11,fontWeight:700}}/>
+      </div>
       <div style={{position:"relative",zIndex:1,width:"100%",maxWidth:380}}>
         <div style={{textAlign:"center",marginBottom:28}}>
           <div style={{display:"inline-flex",alignItems:"center",gap:10,marginBottom:6}}>
@@ -2069,13 +2430,13 @@ function DeviceLinkPanel({userSession}){
 // ═══════════════════════════════════════════════════════════════
 // MARKET PRICES SCREEN
 // ═══════════════════════════════════════════════════════════════
-const BACKEND_URL2 = typeof window !== "undefined"
-  ? (window.__FORGE_BACKEND__ || "https://forgeestimate-backend.onrender.com")
-  : "https://forgeestimate-backend.onrender.com";
 
 function MarketPricesScreen({region, userSession, onBack}){
   const [data,   setData]   = useState(null);
-  const [loading,setLoading]= useState(true);
+  const [loading,setLoading]= useState(false);
+  const [rises,setRises]=useState([]);
+  const [alertsOn,setAlertsOn]=useState(()=>feLoad("FE_price_alerts",false)===true);
+  const [note,setNote]=useState("");
   const [err,    setErr]    = useState("");
   const [selRegion,setSelRegion] = useState(region||"NG");
   const [regionOpen,setRegionOpen] = useState(false);
@@ -2088,23 +2449,40 @@ function MarketPricesScreen({region, userSession, onBack}){
     setLoading(true); setErr("");
     try{
       const countryName = REGIONS[cc]?.label?.replace(/^.{1,4}\s/,"") || cc;
-      const r = await fetch(`${BACKEND_URL2}/api/market-prices`,{
+      const r = await fetch(apiUrl("/api/market-prices"),{
         method:"POST",
         headers:{"Content-Type":"application/json"},
         body:JSON.stringify({countryCode:cc, countryName, tradeMode:"GENERAL"}),
       });
       if(!r.ok) throw new Error(`HTTP ${r.status}`);
       const d = await r.json();
-      setData(d);
+      const prev=feLoad("FE_mp_"+cc);
+      const rs=detectPriceRises(toUsdMap(prev?.materials),toUsdMap(d.materials));
+      setRises(rs);
+      const rec={...d,savedAt:Date.now()};
+      feSave("FE_mp_"+cc,rec);
+      setData(rec);
       setLastFetch(new Date());
+      if(rs.length&&feLoad("FE_price_alerts",false)===true) notifyUser("Material prices rising in "+(REGIONS[cc]?.label||cc),describeRises(rs));
     }catch(e){
-      setErr("Could not load prices: "+e.message);
+      setErr("Could not load new prices right now."+(feLoad("FE_mp_"+cc)?" Your last saved prices are still shown.":" Please try again."));
     }finally{
       setLoading(false);
     }
   },[]);
 
-  useEffect(()=>{ fetchPrices(selRegion); },[selRegion]);
+  // Nothing is fetched automatically. Switching country shows what was last saved for it.
+  useEffect(()=>{
+    const saved=feLoad("FE_mp_"+selRegion);
+    setData(saved||null);setRises([]);setErr("");
+    setLastFetch(saved?.savedAt?new Date(saved.savedAt):null);
+  },[selRegion]);
+  const toggleAlerts=async()=>{
+    if(alertsOn){feSave("FE_price_alerts",false);setAlertsOn(false);setNote("Price alerts are off.");return;}
+    const perm=await askNotifyPermission();
+    feSave("FE_price_alerts",true);setAlertsOn(true);
+    setNote(perm==="granted"?"Price alerts are on. You will be notified when a material price rises.":"Alerts are on inside the app. To also get phone notifications, allow notifications for this site in your browser settings.");
+  };
 
   const currency = data?.currency || "USD";
   const fx = data?.fx_to_usd || 1;
@@ -2139,7 +2517,7 @@ function MarketPricesScreen({region, userSession, onBack}){
           </button>
           <div style={{flex:1}}>
             <h2 style={{fontFamily:"Bebas Neue",fontSize:"1.4rem",color:"#fff",margin:0,letterSpacing:"0.06em"}}>LIVE <span style={{color:"#fbbf24"}}>MATERIAL PRICES</span></h2>
-            <p style={{color:"rgba(255,255,255,0.3)",fontSize:9,margin:0,letterSpacing:"0.1em"}}>REFRESHED EVERY 6 HOURS · MULTI-SOURCE</p>
+            <p style={{color:"rgba(255,255,255,0.3)",fontSize:9,margin:0,letterSpacing:"0.1em"}}>INDICATIVE ESTIMATES · LOADS WHEN YOU TAP REFRESH</p>
           </div>
           <button onClick={()=>fetchPrices(selRegion)} style={{background:"rgba(16,185,129,0.1)",border:"1px solid rgba(16,185,129,0.25)",borderRadius:10,padding:"8px 10px",cursor:"pointer",color:"#10b981",display:"flex",alignItems:"center",touchAction:"manipulation"}} title="Refresh">
             <RefreshCw size={14} style={loading?{animation:"spin 1s linear infinite"}:{}}/>
@@ -2163,14 +2541,32 @@ function MarketPricesScreen({region, userSession, onBack}){
         {data&&(
           <div style={{marginBottom:12,display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
             <span style={{padding:"3px 10px",borderRadius:99,background:data._isBaseline?"rgba(255,255,255,0.05)":"rgba(16,185,129,0.1)",border:`1px solid ${data._isBaseline?"rgba(255,255,255,0.1)":"rgba(16,185,129,0.25)"}`,color:data._isBaseline?"rgba(255,255,255,0.4)":"#10b981",fontSize:9,fontWeight:700}}>
-              {data._isBaseline?"📊 Baseline Data":"🤖 AI-sourced Live Data"}
+              {data._isBaseline?"📊 Baseline estimate":"📈 Market estimate"}
             </span>
             <span style={{padding:"3px 10px",borderRadius:99,background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.08)",color:"rgba(255,255,255,0.3)",fontSize:9}}>
               Updated: {data.updated}
             </span>
             {lastFetch&&<span style={{padding:"3px 10px",borderRadius:99,background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.08)",color:"rgba(255,255,255,0.3)",fontSize:9}}>
-              Fetched: {lastFetch.toLocaleTimeString()}
+              Saved: {ageText(Date.now()-lastFetch.getTime())}
             </span>}
+          </div>
+        )}
+
+        {/* Alerts switch + rises */}
+        <div style={{marginBottom:12,display:"flex",alignItems:"center",justifyContent:"space-between",gap:10}}>
+          <p style={{color:"rgba(255,255,255,0.35)",fontSize:10,margin:0,lineHeight:1.4}}>{note||"Get notified when material prices rise."}</p>
+          <button onClick={toggleAlerts} style={{flexShrink:0,padding:"7px 12px",borderRadius:9,border:`1px solid ${alertsOn?"rgba(251,191,36,0.5)":"rgba(255,255,255,0.14)"}`,background:alertsOn?"rgba(251,191,36,0.12)":"transparent",color:alertsOn?"#fbbf24":"rgba(255,255,255,0.5)",fontSize:10,fontWeight:800,cursor:"pointer",touchAction:"manipulation"}}>{alertsOn?"🔔 Alerts on":"🔕 Alerts off"}</button>
+        </div>
+        {rises.length>0&&(
+          <div style={{marginBottom:12,padding:"10px 14px",borderRadius:12,background:"rgba(239,68,68,0.08)",border:"1px solid rgba(239,68,68,0.3)"}}>
+            <p style={{color:"#f87171",fontWeight:800,fontSize:11,margin:"0 0 3px"}}>⚠️ Prices have risen since your last check</p>
+            <p style={{color:"rgba(255,255,255,0.75)",fontSize:11,margin:0}}>{describeRises(rises)}</p>
+          </div>
+        )}
+        {!loading&&!data&&!err&&(
+          <div style={{marginBottom:14,padding:"18px 14px",borderRadius:14,background:"rgba(255,255,255,0.03)",border:"1px dashed rgba(255,255,255,0.12)",textAlign:"center"}}>
+            <p style={{color:"rgba(255,255,255,0.5)",fontSize:12,margin:"0 0 12px",lineHeight:1.5}}>No prices saved for {REGIONS[selRegion]?.label||selRegion} yet.</p>
+            <button onClick={()=>fetchPrices(selRegion)} style={{padding:"11px 22px",borderRadius:10,border:"none",background:"linear-gradient(135deg,#10b981,#059669)",color:"#000",fontWeight:900,fontSize:12,cursor:"pointer"}}>Load prices</button>
           </div>
         )}
 
@@ -2241,7 +2637,7 @@ function MarketPricesScreen({region, userSession, onBack}){
 
 // UPLOAD SCREEN
 // ═══════════════════════════════════════════════════════════════
-function UploadScreen({onFile,region,setRegion,customPrices,setCustomPrices,tradeMode,setTradeMode,wasteFactor,setWasteFactor,taxRate,setTaxRate,userSession,onLogout,paystackKey,onOpenMarket}){
+function UploadScreen({onFile,region,setRegion,customPrices,setCustomPrices,tradeMode,setTradeMode,wasteFactor,setWasteFactor,taxRate,setTaxRate,userSession,onLogout,paystackKey,onOpenMarket,onPaid}){
   const paystackReady=usePaystack();
   const fileRef=useRef();const [drag,setDrag]=useState(false);const [err,setErr]=useState("");
   const [pct,setPct]=useState(0);const [loaded,setLoaded]=useState(0);const [totalSz,setTotalSz]=useState(0);
@@ -2363,7 +2759,7 @@ const v=validateFile(file,_plan);if(!v.valid){setErr(v.error);return;}setPending
         )}
 
         {/* ── COMPACT TOOLBAR — always visible, never pushes upload zone ── */}
-        <div style={{display:"flex",gap:6,marginBottom:12,alignItems:"center"}}>
+        <div style={{display:"flex",flexWrap:"wrap",gap:6,marginBottom:12,alignItems:"center"}}>
           {/* Trade toggle */}
           <button onClick={()=>setSection(section==="trade"?null:"trade")} style={{flex:1,padding:"9px 8px",borderRadius:10,border:`1px solid ${section==="trade"?"rgba(16,185,129,0.4)":"rgba(255,255,255,0.08)"}`,background:section==="trade"?"rgba(16,185,129,0.12)":"rgba(0,0,0,0.25)",color:section==="trade"?"#10b981":"rgba(255,255,255,0.4)",fontSize:10,fontWeight:700,cursor:"pointer",touchAction:"manipulation",display:"flex",alignItems:"center",justifyContent:"center",gap:5}}>
             <span style={{fontSize:14}}>{TRADES[tradeMode]?.emoji||"🏗"}</span>
@@ -2381,6 +2777,8 @@ const v=validateFile(file,_plan);if(!v.valid){setErr(v.error);return;}setPending
           <button onClick={onOpenMarket} style={{padding:"9px 10px",borderRadius:10,border:"1px solid rgba(251,191,36,0.3)",background:"rgba(251,191,36,0.07)",color:"#fbbf24",fontSize:10,fontWeight:700,cursor:"pointer",touchAction:"manipulation",display:"flex",alignItems:"center",gap:4,flexShrink:0}} title="Live Market Prices">
             <TrendingUp size={12}/><span>Prices</span>
           </button>
+          <ToolsButton label="🧰 Tools" style={{padding:"9px 10px",borderRadius:10,border:"1px solid rgba(96,165,250,0.35)",background:"rgba(96,165,250,0.08)",color:"#60a5fa",fontSize:10,fontWeight:700}}/>
+          <HelpButton label="💬 Help" style={{padding:"9px 10px",borderRadius:10,border:"1px solid rgba(37,211,102,0.35)",background:"rgba(37,211,102,0.08)",color:"#25D366",fontSize:10,fontWeight:700}}/>
         </div>
         {/* Collapsible panels — only one open at a time, never both + never region */}
         {section==="trade"&&(
@@ -2454,42 +2852,60 @@ function LoadingScreen({step,tradeMode}){
 // ═══════════════════════════════════════════════════════════════
 async function fetchLiveCommodityPrices(){
   try{
-    const r = await fetch("https://api.groq.com/openai/v1/chat/completions",{
-      method:"POST",
-      headers:{"Content-Type":"application/json","Authorization":"Bearer "+GROQ_KEY},
-      body:JSON.stringify({
-        model:"llama-3.3-70b-versatile",
-        max_tokens:400,
-        temperature:0,
-        messages:[{role:"user",content:`You are a commodity price engine. Give current ${new Date().getFullYear()} spot prices for key construction materials. Return ONLY JSON, no markdown:
-{"updated":"${new Date().toLocaleDateString()}","prices":{"steel_rebar_ton":{"usd":0,"change_pct":0},"cement_bag_50kg":{"usd":0,"change_pct":0},"lumber_mbf":{"usd":0,"change_pct":0},"copper_lb":{"usd":0,"change_pct":0},"concrete_cu_yd":{"usd":0,"change_pct":0}},"source":"market_data"}`}],
-      }),
-    });
-    if(!r.ok) return null;
-    const d=await r.json();
-    const txt=d.choices?.[0]?.message?.content?.trim()||"";
-    return JSON.parse(txt.replace(/```json|```/g,"").trim());
+    return await askBackendAI(`You are a commodity price engine. Give current ${new Date().getFullYear()} spot prices for key construction materials. Return ONLY JSON, no markdown:
+{"updated":"${new Date().toLocaleDateString()}","prices":{"steel_rebar_ton":{"usd":0,"change_pct":0},"cement_bag_50kg":{"usd":0,"change_pct":0},"lumber_mbf":{"usd":0,"change_pct":0},"copper_lb":{"usd":0,"change_pct":0},"concrete_cu_yd":{"usd":0,"change_pct":0}},"source":"market_data"}`,400);
   }catch{return null;}
 }
 
-function CommodityTicker({region}){
-  const [prices,setPrices]=useState(null);
-  const [loading,setLoading]=useState(true);
-  const [lastUpdated,setLastUpdated]=useState(null);
+// Loads new commodity prices, keeps them on the phone, and works out which ones rose since last time.
+async function refreshCommodityPrices(){
+  const prev=feLoad("FE_commodity_last");
+  const p=await fetchLiveCommodityPrices();
+  if(!p||!p.prices) return null;
+  const rec={prices:p.prices,updated:p.updated,savedAt:Date.now()};
+  const rises=detectPriceRises(toUsdMap(prev?.prices),toUsdMap(rec.prices));
+  feSave("FE_commodity_last",rec);
+  if(rises.length&&feLoad("FE_price_alerts",false)===true) notifyUser("Material prices rising",describeRises(rises));
+  return {rec,rises};
+}
 
+function PriceWatcher(){
   useEffect(()=>{
-    fetchLiveCommodityPrices().then(p=>{
-      if(p){setPrices(p.prices);setLastUpdated(p.updated);}
-      setLoading(false);
-    });
+    let stop=false;
+    const run=async()=>{
+      if(stop||feLoad("FE_price_alerts",false)!==true) return;
+      const last=feLoad("FE_commodity_last");
+      if(last&&Date.now()-last.savedAt<6*3600*1000) return;
+      try{await refreshCommodityPrices();}catch{}
+    };
+    run();
+    const t=setInterval(run,30*60*1000);
+    return()=>{stop=true;clearInterval(t);};
   },[]);
+  return null;
+}
 
-  if(loading) return(
-    <div style={{padding:12,borderRadius:12,background:`${GN}0.04)`,border:`1px solid ${GN}0.08)`,marginBottom:12}}>
-      <div style={{display:"flex",alignItems:"center",gap:8}}><RefreshCw size={12} style={{color:"rgba(255,255,255,0.3)",animation:"spin 1.5s linear infinite"}}/><p style={{color:"rgba(255,255,255,0.2)",fontSize:10,margin:0}}>Loading live commodity prices...</p></div>
-    </div>
-  );
-  if(!prices) return null;
+function CommodityTicker({region}){
+  const [data,setData]=useState(()=>feLoad("FE_commodity_last"));
+  const [loading,setLoading]=useState(false);
+  const [msg,setMsg]=useState("");
+  const [rises,setRises]=useState([]);
+  const [alertsOn,setAlertsOn]=useState(()=>feLoad("FE_price_alerts",false)===true);
+
+  const load=async()=>{
+    if(loading) return;
+    setLoading(true);setMsg("");
+    const r=await refreshCommodityPrices();
+    if(r){setData(r.rec);setRises(r.rises);}
+    else setMsg(data?"Could not load new prices. Your last saved prices are still shown.":"Could not load prices right now. Please try again.");
+    setLoading(false);
+  };
+  const toggleAlerts=async()=>{
+    if(alertsOn){feSave("FE_price_alerts",false);setAlertsOn(false);setMsg("Price alerts are off.");return;}
+    const perm=await askNotifyPermission();
+    feSave("FE_price_alerts",true);setAlertsOn(true);
+    setMsg(perm==="granted"?"Price alerts are on. You will be notified when a material price rises.":"Price alerts are on inside the app. To also get phone notifications, allow notifications for this site in your browser settings.");
+  };
 
   const items=[
     {label:"Steel Rebar",key:"steel_rebar_ton",unit:"/ton"},
@@ -2498,33 +2914,52 @@ function CommodityTicker({region}){
     {label:"Copper",key:"copper_lb",unit:"/lb"},
     {label:"Concrete",key:"concrete_cu_yd",unit:"/cu yd"},
   ];
+  const prices=data?.prices;
 
   return(
     <Card style={{padding:12,marginBottom:12}}>
-      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}>
-        <div style={{display:"flex",alignItems:"center",gap:6}}>
-          <TrendingUp size={13} style={{color:"#10b981"}}/>
-          <p style={{color:"rgba(255,255,255,0.6)",fontWeight:700,fontSize:11,margin:0}}>Live Commodity Prices</p>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10,gap:8}}>
+        <div style={{display:"flex",alignItems:"center",gap:6,minWidth:0}}>
+          <TrendingUp size={13} style={{color:"#10b981",flexShrink:0}}/>
+          <p style={{color:"rgba(255,255,255,0.6)",fontWeight:700,fontSize:11,margin:0}}>Commodity Prices</p>
         </div>
-        <span style={{color:"rgba(255,255,255,0.2)",fontSize:8}}>Updated {lastUpdated} · AI-sourced</span>
+        <div style={{display:"flex",gap:6,flexShrink:0}}>
+          <button onClick={toggleAlerts} title="Price rise alerts" style={{padding:"5px 9px",borderRadius:8,border:`1px solid ${alertsOn?"rgba(251,191,36,0.5)":"rgba(255,255,255,0.12)"}`,background:alertsOn?"rgba(251,191,36,0.12)":"transparent",color:alertsOn?"#fbbf24":"rgba(255,255,255,0.4)",fontSize:9,fontWeight:800,cursor:"pointer"}}>{alertsOn?"🔔 Alerts on":"🔕 Alerts off"}</button>
+          <button onClick={load} disabled={loading} style={{padding:"5px 10px",borderRadius:8,border:"none",background:"linear-gradient(135deg,#10b981,#059669)",color:"#000",fontSize:9,fontWeight:900,cursor:loading?"wait":"pointer",display:"flex",alignItems:"center",gap:4}}>
+            <RefreshCw size={10} style={loading?{animation:"spin 1s linear infinite"}:{}}/>{loading?"Loading…":prices?"Refresh":"Load prices"}
+          </button>
+        </div>
       </div>
-      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
-        {items.map(({label,key,unit})=>{
-          const item=prices[key];
-          if(!item) return null;
-          const up=item.change_pct>0;
-          const dn=item.change_pct<0;
-          return(
-            <div key={key} style={{padding:"8px 10px",borderRadius:10,background:"rgba(255,255,255,0.02)",border:"1px solid rgba(255,255,255,0.05)"}}>
-              <p style={{color:"rgba(255,255,255,0.3)",fontSize:8,margin:"0 0 2px",textTransform:"uppercase",letterSpacing:"0.1em"}}>{label}</p>
-              <div style={{display:"flex",alignItems:"center",gap:6}}>
-                <p style={{fontFamily:"JetBrains Mono",fontWeight:700,fontSize:12,color:"#fff",margin:0}}>${item.usd}<span style={{fontSize:8,color:"rgba(255,255,255,0.3)"}}>{unit}</span></p>
-                {item.change_pct!==0&&<span style={{fontSize:9,fontWeight:700,color:up?"#10b981":dn?"#ef4444":"rgba(255,255,255,0.3)"}}>{up?"+":""}{item.change_pct?.toFixed(1)}%</span>}
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      {rises.length>0&&(
+        <div style={{marginBottom:10,padding:"8px 10px",borderRadius:10,background:"rgba(239,68,68,0.08)",border:"1px solid rgba(239,68,68,0.3)"}}>
+          <p style={{color:"#f87171",fontWeight:800,fontSize:10,margin:"0 0 2px"}}>⚠️ Prices have risen since your last check</p>
+          <p style={{color:"rgba(255,255,255,0.7)",fontSize:10,margin:0}}>{describeRises(rises)}</p>
+        </div>
+      )}
+      {msg&&<p style={{color:"rgba(255,255,255,0.5)",fontSize:10,margin:"0 0 8px",lineHeight:1.5}}>{msg}</p>}
+      {!prices&&!loading&&<p style={{color:"rgba(255,255,255,0.3)",fontSize:10,margin:0,lineHeight:1.5}}>Tap <b>Load prices</b> to see current estimates. They are saved on your phone, so you can see the last ones even when you are offline.</p>}
+      {prices&&(
+        <>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
+            {items.map(({label,key,unit})=>{
+              const item=prices[key];
+              if(!item) return null;
+              const up=item.change_pct>0;
+              const dn=item.change_pct<0;
+              return(
+                <div key={key} style={{padding:"8px 10px",borderRadius:10,background:"rgba(255,255,255,0.02)",border:"1px solid rgba(255,255,255,0.05)"}}>
+                  <p style={{color:"rgba(255,255,255,0.3)",fontSize:8,margin:"0 0 2px",textTransform:"uppercase",letterSpacing:"0.1em"}}>{label}</p>
+                  <div style={{display:"flex",alignItems:"center",gap:6}}>
+                    <p style={{fontFamily:"JetBrains Mono",fontWeight:700,fontSize:12,color:"#fff",margin:0}}>${item.usd}<span style={{fontSize:8,color:"rgba(255,255,255,0.3)"}}>{unit}</span></p>
+                    {item.change_pct!==0&&<span style={{fontSize:9,fontWeight:700,color:up?"#ef4444":dn?"#10b981":"rgba(255,255,255,0.3)"}}>{up?"+":""}{item.change_pct?.toFixed(1)}%</span>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <p style={{color:"rgba(255,255,255,0.25)",fontSize:8,margin:"8px 0 0"}}>Saved {ageText(Date.now()-(data.savedAt||Date.now()))} · indicative estimates, not a quote. Confirm with your supplier before pricing a job.</p>
+        </>
+      )}
     </Card>
   );
 }
@@ -2548,15 +2983,7 @@ function PredictiveOverrunWarning({data,tradeMode,region}){
       const prompt=`You are a senior construction risk analyst. Predict budget overrun risk for this project.
 Trade: ${tradeMode} | Region: ${region} | Total bid: $${fs.total_bid_price||0} | Contingency: 5% | High risks: ${risks} | Low confidence items: ${lowConf} | Phase count: ${(data?.phases||[]).length}
 Return ONLY JSON: {"overrun_probability_pct":0,"likely_overrun_usd":0,"primary_driver":"","mitigation":"","risk_level":"LOW|MEDIUM|HIGH|CRITICAL"}`;
-      const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{
-        method:"POST",
-        headers:{"Content-Type":"application/json","Authorization":"Bearer "+GROQ_KEY},
-        body:JSON.stringify({model:"llama-3.3-70b-versatile",max_tokens:300,temperature:0.1,messages:[{role:"user",content:prompt}]}),
-      });
-      if(!r.ok) throw new Error("AI error");
-      const d=await r.json();
-      const txt=d.choices?.[0]?.message?.content?.trim()||"";
-      const parsed=JSON.parse(txt.replace(/```json|```/g,"").trim());
+      const parsed=await askBackendAI(prompt,300);
       setPrediction(parsed);
     }catch(e){setPrediction({overrun_probability_pct:0,risk_level:"UNKNOWN",primary_driver:"Analysis unavailable",mitigation:"Review manually"});}
     finally{setLoading(false);}
@@ -2668,20 +3095,7 @@ function MaterialShortageAlert({lineItems}){
     setLoading(true);setRan(true);
     try{
       const categories=[...new Set((lineItems||[]).map(i=>i.category).filter(Boolean))].slice(0,8);
-      const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{
-        method:"POST",
-        headers:{"Content-Type":"application/json","Authorization":"Bearer "+GROQ_KEY},
-        body:JSON.stringify({
-          model:"llama-3.3-70b-versatile",
-          max_tokens:400,
-          temperature:0,
-          messages:[{role:"user",content:`You are a global supply chain analyst for construction materials in ${new Date().getFullYear()}. Check these material categories for current supply disruptions or price pressures: ${categories.join(", ")}. Return ONLY JSON: {"alerts":[{"material":"","severity":"HIGH|MEDIUM|LOW","issue":"one sentence","action":"one sentence recommendation"}]}. Only include materials with genuine supply issues. Empty array if all stable.`}],
-        }),
-      });
-      if(!r.ok) throw new Error();
-      const d=await r.json();
-      const txt=d.choices?.[0]?.message?.content?.trim()||"";
-      const parsed=JSON.parse(txt.replace(/```json|```/g,"").trim());
+      const parsed=await askBackendAI(`You are a global supply chain analyst for construction materials in ${new Date().getFullYear()}. Check these material categories for current supply disruptions or price pressures: ${categories.join(", ")}. Return ONLY JSON: {"alerts":[{"material":"","severity":"HIGH|MEDIUM|LOW","issue":"one sentence","action":"one sentence recommendation"}]}. Only include materials with genuine supply issues. Empty array if all stable.`,400);
       setAlerts(parsed.alerts||[]);
     }catch{setAlerts([]);}
     finally{setLoading(false);}
@@ -2781,6 +3195,8 @@ function WorkspaceShell({initialData,region,setRegion,tradeMode,wasteFactor,taxR
   const [activeTab,setActiveTab]=useState("overview");
   const [copilotOpen,setCopilotOpen]=useState(true);
   const [adminOpen,setAdminOpen]=useState(false);
+  // Owner tools stay invisible to customers. Owner opens the site once with #owner on the end of the address.
+  const [ownerMode]=useState(()=>{try{return window.location.hash==='#owner'||!!sessionStorage.getItem('FE_adminKey');}catch{return false;}});
   const [showAddon,setShowAddon]=useState(false);
   const [licenseInfo,setLicenseInfo]=useState({isValid:null,daysRemaining:30});
   // Lock body scroll on results screen (it manages its own scroll internally)
@@ -2875,6 +3291,7 @@ function WorkspaceShell({initialData,region,setRegion,tradeMode,wasteFactor,taxR
 
   const WORKSPACE_TABS=[
     {id:"overview",label:"Overview",Icon:LayoutDashboard},
+    {id:"journey",label:"Project",Icon:Building2},
     {id:"trade",label:"Trade",Icon:TradeIcon},
     {id:"costs",label:"Costs",Icon:Landmark},
     {id:"risks",label:"Risks",Icon:AlertTriangle},
@@ -2934,7 +3351,8 @@ function WorkspaceShell({initialData,region,setRegion,tradeMode,wasteFactor,taxR
 }} style={{display:"flex",alignItems:"center",gap:3,padding:isMobile?"5px 7px":"4px 8px",borderRadius:7,border:"1px solid rgba(59,130,246,0.35)",background:"rgba(59,130,246,0.12)",color:"#60a5fa",fontSize:9,fontWeight:700,cursor:"pointer",minHeight:isMobile?32:undefined}}><Download size={isMobile?12:9}/>{!isMobile&&"PDF"}</button>
           {!isProUser&&<button onClick={handleUnlock} style={{display:"flex",alignItems:"center",gap:3,padding:isMobile?"5px 8px":"4px 10px",borderRadius:7,border:"1px solid rgba(245,158,11,0.35)",background:"rgba(245,158,11,0.12)",color:"#f59e0b",fontSize:9,fontWeight:900,cursor:"pointer",minHeight:isMobile?32:undefined}}><CreditCard size={10}/>{isMobile?"Pro":fmt(PLANS.enterprise.price)+"/mo"}</button>}
           {isProUser&&<div style={{display:"flex",alignItems:"center",gap:4,padding:"4px 8px",borderRadius:7,border:`1px solid ${GN}0.15)`,background:`${GN}0.05)`}}><CalendarClock size={10} style={{color:`${GN}0.6)`}}/><span style={{color:"#10b981",fontSize:9,fontWeight:700,fontFamily:"JetBrains Mono"}}>{licenseInfo.daysRemaining}d</span></div>}
-          <button onClick={()=>setAdminOpen(true)} style={{padding:isMobile?7:6,borderRadius:7,border:`1px solid ${GN}0.15)`,background:`${GN}0.05)`,cursor:"pointer",color:`${GN}0.5)`,display:"flex",minHeight:isMobile?32:undefined,alignItems:"center"}}><Wrench size={12}/></button>
+          <HelpButton label="💬" style={{padding:isMobile?"5px 8px":"4px 8px",borderRadius:7,border:"1px solid rgba(37,211,102,0.3)",background:"rgba(37,211,102,0.08)",fontSize:11}}/>
+          {ownerMode&&<button onClick={()=>setAdminOpen(true)} style={{padding:isMobile?7:6,borderRadius:7,border:`1px solid ${GN}0.15)`,background:`${GN}0.05)`,cursor:"pointer",color:`${GN}0.5)`,display:"flex",minHeight:isMobile?32:undefined,alignItems:"center"}}><Wrench size={12}/></button>}
           {!isMobile&&<button onClick={onReset} style={{background:"none",border:"none",cursor:"pointer",color:"rgba(255,255,255,0.18)",fontSize:8}}>Reset</button>}
         </div>
       </header>
@@ -2999,6 +3417,7 @@ function WorkspaceShell({initialData,region,setRegion,tradeMode,wasteFactor,taxR
                 <PredictiveOverrunWarning data={initialData} tradeMode={tradeMode} region={region}/>
               </div>
             </FeaturePaywallGate>}
+            {activeTab==="journey"&&<div style={{paddingBottom:24}}><ProjectJourney askAI={askBackendAI} renderCash={(back,pf)=><CashFlowTool onBack={back} prefill={pf}/>} ctx={{lineItems,baseline:baselineData.line_items||[],bidPrice:fs.total_bid_price,projectName:meta.project_name||fileName||"",tradeLabel:trade.label,today:new Date().toISOString().slice(0,10)}}/></div>}
             {activeTab==="tools"&&<FeaturePaywallGate isProUser={isProUser} label="Tools — Structural Calculator + Scale Correction + Assembly Library" onUnlock={handleUnlock}>
               <div style={{display:"flex",flexDirection:"column",gap:12}}>
                 <AssemblyLibrary tradeMode={tradeMode} onAddAssembly={items=>setLineItems(prev=>[...prev,...items.map(it=>({...it,id:"ASM-"+Date.now()+"-"+Math.random().toString(36).slice(2,5),_aiGenerated:true}))])} region={region}/>
@@ -4123,6 +4542,7 @@ const raw  = await callGroq(msgs, 4000, isImage);
       }} onLogout={handleLogout} paystackKey={PAYSTACK_PUBLIC_KEY}/>}
       {(screen==="upload"||screen==="workspace") && userSession && <SubscriptionWarningBanner userSession={userSession} onGoToPricing={()=>setScreen("subscribe")}/>}
       {screen==="upload"  && <UploadScreen onFile={handleFile} region={region} setRegion={setRegion} customPrices={customPrices} setCustomPrices={setCustomPrices} tradeMode={tradeMode} setTradeMode={setTradeMode} wasteFactor={wasteFactor} setWasteFactor={setWasteFactor} taxRate={taxRate} setTaxRate={setTaxRate} userSession={userSession} onLogout={handleLogout} paystackKey={PAYSTACK_PUBLIC_KEY} onOpenMarket={()=>setScreen("market")}/>}
+      {userSession&&<PriceWatcher/>}
       {screen==="market"  && <MarketPricesScreen region={region} userSession={userSession} onBack={()=>setScreen("upload")}/>}
       {screen==="loading"   && <LoadingScreen step={loadStep} tradeMode={tradeMode}/>}
       {screen==="workspace" && result && <WorkspaceShell initialData={result} region={region} setRegion={setRegion} tradeMode={tradeMode} wasteFactor={wasteFactor} taxRate={taxRate} onReset={()=>{setResult(null);setFilePreview(null);setFileName("");setScreen("upload");}} dbRefresh={dbRefresh} onQuerySaved={bumpDB} filePreview={filePreview} fileName={fileName} userSession={userSession} paystackKey={PAYSTACK_PUBLIC_KEY}/>}
