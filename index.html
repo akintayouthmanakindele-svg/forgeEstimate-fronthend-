@@ -24,7 +24,7 @@
   <meta property="og:type" content="website"/>
   <meta property="og:url" content="https://forgeestimateultrapro.netlify.app/"/>
   <meta property="og:title" content="ForgeEstimate Ultra Pro — AI Construction Estimating"/>
-  <meta property="og:description" content="Upload any blueprint and get instant AI quantity takeoffs, cost matrices, and trade-specific estimates. 6 trade modes. 4 AI engines."/>
+  <meta property="og:description" content="Upload any blueprint and get instant AI quantity takeoffs, cost matrices, and trade-specific estimates. 6 trade modes. Multi-engine AI cross-checking."/>
   <meta property="og:image" content="https://forgeestimateultrapro.netlify.app/og-image.png"/>
   <meta property="og:site_name" content="ForgeEstimate Ultra Pro"/>
 
@@ -85,8 +85,11 @@
   <div id="root"></div>
   <script type="module" src="/src/main.jsx"></script>
   <script>
-    if('serviceWorker' in navigator)
-      window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js'));
+    // Notification-only service worker (no caching). Replaces the old caching worker automatically.
+    if('serviceWorker' in navigator){
+      window.addEventListener('load',function(){navigator.serviceWorker.register('/sw.js').catch(function(){});});
+    }
+    if(window.caches&&caches.keys){caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k);});}).catch(function(){});}
     window.addEventListener('DOMContentLoaded',()=>{
       setTimeout(()=>{const s=document.getElementById('splash');if(s){s.classList.add('fade');setTimeout(()=>s.remove(),600);}},1400);
     });
